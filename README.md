@@ -1,2 +1,2 @@
-# QuanLog-V1
+# QuanLog
 Daily File Management
