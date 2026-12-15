@@ -790,6 +790,7 @@ class QuanLog:
         self.search_entry.select_range(0, END)
         return 'break'
     def _upload_worker(self, text=None, files=None):
+        text_target = None
         try:
             if text is None:
                 text = self.text_input.get('1.0', END).strip()
@@ -803,6 +804,7 @@ class QuanLog:
                     with open(target, 'a', encoding='utf-8') as file:
                         file.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n\n")
                     self.write_log('text', content=text)
+                    text_target = target
                 except Exception:
                     self.logger.exception('writing daily text failed')
             for src in files:
@@ -825,14 +827,14 @@ class QuanLog:
             self.logger.exception('upload worker error')
         finally:
             try:
-                self.root.after(0, self._finish_upload)
+                self.root.after(0, self._finish_upload, text_target)
             except Exception:
                 pass
     def _set_working_state(self, working):
         self.is_working = working
         self.upload_btn.config(state=DISABLED if working else NORMAL)
         self.select_btn.config(state=DISABLED if working else NORMAL)
-    def _finish_upload(self):
+    def _finish_upload(self, text_target=None):
         try:
             self.selected_files.clear()
             self.text_input.delete('1.0', END)
@@ -841,6 +843,8 @@ class QuanLog:
             self.select_btn.config(state=NORMAL)
             self.is_working = False
             self._refresh_file_list()
+            if text_target:
+                self._preview_file(text_target)
         except Exception:
             self.logger.exception('_finish_upload failed')
             return None
