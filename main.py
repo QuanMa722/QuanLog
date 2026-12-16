@@ -498,7 +498,7 @@ class QuanLog:
             except Exception:
                 pass
             if self._resize_after_id is None:
-                self._resize_after_id = self.root.after(20, self._apply_window_scale)
+                self._resize_after_id = self.root.after(50, self._apply_window_scale)
         except Exception:
             self.logger.exception('root configure failed')
         return None
@@ -2412,8 +2412,8 @@ class QuanLog:
                         if frame_count % skip_frames != 0:
                             continue
                         if transition_start is not None:
-                            progress = min(1.0, (time.perf_counter() - transition_start) / 0.25)
-                            eased = progress * progress * (3.0 - 2.0 * progress)
+                            progress = min(1.0, (time.perf_counter() - transition_start) / 0.2)
+                            eased = 1.0 - (1.0 - progress) ** 3
                             display_width = max(1, int(round(transition_from_width + (target_width - transition_from_width) * eased)))
                             display_height = max(1, int(round(transition_from_height + (target_height - transition_from_height) * eased)))
                             if progress >= 1.0:
@@ -2436,9 +2436,7 @@ class QuanLog:
                             with self.state_lock:
                                 if self.stop_video_flag or self.current_playing_video != file_path or not self.is_playing_video or self.video_paused:
                                     break
-                                if self.video_max_size and self.video_max_size != (max_width, max_height):
-                                    break
-                            time.sleep(min(remaining, 0.01))
+                            time.sleep(min(remaining, 0.02))
                 except Exception:
                     self.logger.exception('video worker error')
                 finally:
