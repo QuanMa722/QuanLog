@@ -1768,6 +1768,29 @@ class QuanLog:
         except Exception:
             self.logger.exception('detect encoding failed')
             return 'utf-8'
+    @staticmethod
+    def _format_daily_text_preview(file_path, content):
+        try:
+            if not re.fullmatch(r'\d{8}\.txt', os.path.basename(file_path)):
+                return content
+            timestamp_pattern = re.compile(r'(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?=\r?\n|\Z)')
+            matches = []
+            for match in timestamp_pattern.finditer(content):
+                start = match.start()
+                if start == 0 or content[:start].endswith('\n\n') or content[:start].endswith('\r\n\r\n'):
+                    matches.append(match)
+            if len(matches) < 2:
+                return content
+            entries = []
+            for index, match in enumerate(matches):
+                end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
+                entries.append(content[match.start():end])
+            prefix = content[:matches[0].start()]
+            if prefix:
+                entries[0] = prefix + entries[0]
+            return ''.join(reversed(entries))
+        except Exception:
+            return content
     def _load_text_preview(self, file_path):
         try:
             if not os.path.isfile(file_path):
@@ -1806,6 +1829,7 @@ class QuanLog:
                         content = file.read()
                 if content.startswith('\ufeff'):
                     content = content[1:]
+                content = self._format_daily_text_preview(file_path, content)
             self.root.after(0, self._update_text_preview, content, file_path)
             return None
         except Exception:
