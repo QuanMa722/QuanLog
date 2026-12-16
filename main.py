@@ -129,6 +129,8 @@ class QuanLog:
         self._image_preview_max_size = (ui_px(480), ui_px(480))
         self._video_frame_slot = None
         self._video_render_scheduled = False
+        self._video_display_suspended = False
+        self._pending_video_max_size = None
         self._ui_ready = False
         self._window_scale_factor = 1.0
         self._resize_after_id = None
@@ -521,6 +523,7 @@ class QuanLog:
     def _apply_window_scale(self):
         global WINDOW_SCALE_FACTOR
         self._resize_after_id = None
+        video_playing = False
         if getattr(self, '_applying_window_scale', False):
             return None
         try:
@@ -540,10 +543,14 @@ class QuanLog:
             self._applying_window_scale = True
             WINDOW_SCALE_FACTOR = factor
             base_media = getattr(self, '_media_view_base_size', None)
-            if base_media and base_media[0] > 1 and base_media[1] > 1:
-                with self.state_lock:
-                    if self.current_playing_video:
-                        self.video_max_size = (max(1, int(round(base_media[0] * factor))), max(1, int(round(base_media[1] * factor))))
+            with self.state_lock:
+                video_playing = bool(self.current_playing_video)
+            if video_playing:
+                self._video_display_suspended = True
+                if base_media and base_media[0] > 1 and base_media[1] > 1:
+                    self._pending_video_max_size = (max(1, int(round(base_media[0] * factor))), max(1, int(round(base_media[1] * factor))))
+                else:
+                    self._pending_video_max_size = None
             self._refresh_image_preview_for_scale(factor)
             for widget, option, base_value in self._pixel_option_records:
                 try:
@@ -576,11 +583,20 @@ class QuanLog:
             self.main_frame.pack_configure(padx=padx, pady=pady)
             self._window_scale_factor = factor
             self._refresh_tree_display_names()
+            if video_playing:
+                try:
+                    self.root.update_idletasks()
+                    self._pending_video_max_size = (max(1, int(self.media_view.winfo_width())), max(1, int(self.media_view.winfo_height())))
+                except Exception:
+                    pass
+                self._resume_video_after_scale()
             return None
         except Exception:
             self.logger.exception('apply window scale failed')
             return None
         finally:
+            if video_playing and self._video_display_suspended:
+                self._resume_video_after_scale()
             self._applying_window_scale = False
     def _enforce_initial_window_size(self):
         self._size_enforce_after_id = None
@@ -1888,6 +1904,24 @@ class QuanLog:
         except Exception:
             self.logger.exception('refresh image preview for scale failed')
             return None
+    def _resume_video_after_scale(self):
+        try:
+            if not self._video_display_suspended and self._pending_video_max_size is None:
+                return None
+            self._video_display_suspended = False
+            target = self._pending_video_max_size
+            self._pending_video_max_size = None
+            if target:
+                with self.state_lock:
+                    if self.current_playing_video:
+                        self.video_max_size = target
+            if self._video_frame_slot is not None and not self._video_render_scheduled:
+                self._video_render_scheduled = True
+                self.root.after(0, self._drain_video_frame)
+            return None
+        except Exception:
+            self.logger.exception('resume video after scale failed')
+            return None
     def _load_image_preview(self, file_path):
         try:
             with self.preview_lock:
@@ -2434,12 +2468,16 @@ class QuanLog:
         return None
     def _convert_and_update_video_frame(self, pil_img, clear_loading=False):
         self._video_frame_slot = (pil_img, clear_loading)
+        if self._video_display_suspended:
+            return None
         if self._video_render_scheduled:
             return None
         self._video_render_scheduled = True
         self.root.after(0, self._drain_video_frame)
     def _drain_video_frame(self):
         self._video_render_scheduled = False
+        if self._video_display_suspended:
+            return None
         slot = self._video_frame_slot
         if slot is None:
             return None
