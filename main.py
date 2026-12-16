@@ -544,6 +544,7 @@ class QuanLog:
                 with self.state_lock:
                     if self.current_playing_video:
                         self.video_max_size = (max(1, int(round(base_media[0] * factor))), max(1, int(round(base_media[1] * factor))))
+            self._refresh_image_preview_for_scale(factor)
             for widget, option, base_value in self._pixel_option_records:
                 try:
                     widget.configure(**{option: self._scale_base_value(base_value, factor)})
@@ -1506,7 +1507,7 @@ class QuanLog:
                 preview_type = 'text'
             elif ext in FILE_TYPES['image']:
                 self._switch_preview_type('media', file_path)
-                self._image_preview_max_size = self._get_preview_max_size(480, 480)
+                self._image_preview_max_size = self._get_scaled_preview_max_size()
                 preview_type = 'image'
             else:
                 self._switch_preview_type('text', file_path)
@@ -1863,6 +1864,30 @@ class QuanLog:
             return (max(1, int(width)), max(1, int(height)))
         except Exception:
             return (ui_px(min_width), ui_px(min_height))
+    def _get_scaled_preview_max_size(self, factor=None):
+        try:
+            base_media = getattr(self, '_media_view_base_size', None)
+            if base_media and base_media[0] > 1 and base_media[1] > 1:
+                if factor is None:
+                    factor = self._window_scale_factor if self._window_scale_factor else 1.0
+                return (max(1, int(round(base_media[0] * factor))), max(1, int(round(base_media[1] * factor))))
+        except Exception:
+            pass
+        return self._get_preview_max_size(480, 480)
+    def _refresh_image_preview_for_scale(self, factor=None):
+        try:
+            with self.preview_lock:
+                file_path = self.current_previewed_file
+            if not file_path or not os.path.isfile(file_path):
+                return None
+            if os.path.splitext(file_path)[-1].lower() not in FILE_TYPES['image']:
+                return None
+            self._image_preview_max_size = self._get_scaled_preview_max_size(factor)
+            self._enqueue_preview(file_path, 'image')
+            return None
+        except Exception:
+            self.logger.exception('refresh image preview for scale failed')
+            return None
     def _load_image_preview(self, file_path):
         try:
             with self.preview_lock:
