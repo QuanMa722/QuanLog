@@ -1,51 +1,85 @@
-# Decompiled with https://pyobfuscate.dev
 # -*- coding: utf-8 -*-
-# pip install -i https://pypi.tuna.tsinghua.edu.cn/simple charset_normalizer ttkbootstrap opencv-python pillow pyinstaller
+# Decompiled with https://pyobfuscate.dev
+# pip install -i https://pypi.tuna.tsinghua.edu.cn/simple charset_normalizer ttkbootstrap opencv-python pillow pyinstaller tkinterdnd2 markdown-it-py
 # pyinstaller --onefile --windowed --noconsole --clean --noupx --name QuanLog main.py
 
+from ttkbootstrap.constants import (
+    BOTH, BOTTOM, CENTER, DISABLED, END, FLAT, LEFT, NORMAL, PRIMARY, RIGHT,
+    SUCCESS, TOP, VERTICAL, W, WORD, X, Y,
+)
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, date
 from ttkbootstrap.dialogs import Messagebox
-from ttkbootstrap.constants import *
-from PIL import Image, ImageTk
+from bisect import bisect_right
 from tkinter import filedialog
+from PIL import Image, ImageTk
 import tkinter.font as tkfont
 import ttkbootstrap as ttkbs
 from pathlib import Path
+import numpy as np
+import webbrowser
 import threading
+import tempfile
 import logging
 import tkinter
 import weakref
 import ctypes
 import shutil
 import queue
-import stat
+import wave
 import time
-import cv2
-import numpy as np
+import stat
 import sys
+import cv2
 import os
 import re
-import wave
-import tempfile
+
 try:
     from charset_normalizer import from_bytes as charset_from_bytes
     HAS_CHARSET_NORMALIZER = True
 except Exception:
     HAS_CHARSET_NORMALIZER = False
+
 try:
     import chardet
     HAS_CHARDET = True
 except Exception:
     HAS_CHARDET = False
+
+try:
+    from tkinterdnd2 import DND_FILES as DND_FILES_TYPE, COPY as DND_COPY_ACTION, REFUSE_DROP as DND_REFUSE_ACTION
+    import tkinterdnd2
+    HAS_TKDND = True
+except Exception:
+    tkinterdnd2 = None
+    DND_FILES_TYPE = 'DND_Files'
+    DND_COPY_ACTION = 'copy'
+    DND_REFUSE_ACTION = 'refuse_drop'
+    HAS_TKDND = False
+
+try:
+    from markdown_it import MarkdownIt
+    HAS_MARKDOWN = True
+except Exception:
+    MarkdownIt = None
+    HAS_MARKDOWN = False
+
 REFERENCE_DPI = 120
 BASE_DPI = 96
 MAX_PREVIEW_SIZE_MB = 10
 MAX_PREVIEW_SIZE_BYTES = MAX_PREVIEW_SIZE_MB * 1024 * 1024
 ENCODINGS = ('utf-8', 'gbk', 'gb2312', 'utf-8-sig')
 FILE_TYPES = {'direct_open': ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.wps', '.et', '.dps'), 'video': ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv', '.webm'), 'text': ('.txt', '.py', '.json', '.md', '.ini', '.conf', '.log', '.csv', '.java', '.go', '.html', '.htm', '.css', '.js', '.ts', '.php', '.c', '.cpp', '.h', '.hpp', '.sh', '.bat', '.xml', '.yaml', '.yml'), 'image': ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tiff', '.ico', '.webp')}
+MARKDOWN_TYPES = ('.md', '.markdown')
+PROJECT_PREFIX = '📁 '
+PREVIEW_REFRESH_INTERVAL_MS = 400
 LOG_TYPE_MAP = {'text': ('TEXT_SAVE', 'Text saved: {content}'), 'file': ('FILE_UPLOAD', 'File saved: {filename} ({size}KB)'), 'delete': ('FILE_DELETE', 'File deleted: {filename}'), 'copy': ('FILE_COPY', 'Copied: {filename}')}
+DAILY_TEXT_FILENAME_PATTERN = re.compile(r'\d{8}\.txt')
+DAILY_TEXT_TIMESTAMP_PATTERN = re.compile(r'(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?=\r?\n|\Z)')
+CJK_PATTERN = re.compile(r'[\u4e00-\u9fff]+')
 DEBUG_MODE = os.environ.get('QUANLOG_DEBUG', '0') in ('1', 'true', 'True', 'yes')
+
+
 def enable_windows_dpi_awareness():
     if sys.platform != 'win32':
         return None
@@ -59,6 +93,8 @@ def enable_windows_dpi_awareness():
                 ctypes.windll.user32.SetProcessDPIAware()
             except Exception:
                 return None
+
+
 def get_system_dpi():
     if sys.platform != 'win32':
         return 96
@@ -71,6 +107,8 @@ def get_system_dpi():
         return int(dpi or 96)
     except Exception:
         return 96
+
+
 def apply_tk_scaling(root, target_dpi=None):
     try:
         if target_dpi is None:
@@ -79,18 +117,34 @@ def apply_tk_scaling(root, target_dpi=None):
         root.tk.call('tk', 'scaling', scale)
     except Exception:
         return None
+
+
 enable_windows_dpi_awareness()
 SYSTEM_DPI = get_system_dpi()
 SCALE_RATIO = SYSTEM_DPI / REFERENCE_DPI if SYSTEM_DPI else 1.0
 WINDOW_SCALE_FACTOR = 1.0
 WINDOW_BASE_WIDTH = 1100 * REFERENCE_DPI / BASE_DPI
 WINDOW_BASE_HEIGHT = 550 * REFERENCE_DPI / BASE_DPI
+
+
 def ui_px(value):
     try:
         result = int(round(value * SCALE_RATIO * WINDOW_SCALE_FACTOR))
         return max(1, result) if value > 0 else result
     except Exception:
         return value
+
+
+def _remove_file_silently(path):
+    if not path:
+        return None
+    try:
+        os.remove(path)
+    except Exception:
+        pass
+    return None
+
+
 class QuanLog:
     def __init__(self, root):
         global WINDOW_SCALE_FACTOR
@@ -98,13 +152,22 @@ class QuanLog:
         self.root = root
         self.root.title('QuanLog')
         self.root.withdraw()
+        self._setup_logger()
+        self.dnd_enabled = False
+        self._init_dnd()
+        self._markdown_styles_ready = False
         self._setup_window()
         self._setup_no_border_styles()
         self.current_dir = Path.cwd()
-        self._init_paths()
+        self.current_project = None
+        self.current_project_dir = None
+        self.project_tree_items = {}
+        self.expanded_projects = set()
+        self.expanded_dates = set()
+        self.project_log_lock = threading.Lock()
+        self._update_project_paths()
         self.selected_files = []
         self.is_working = False
-        self.ninety_days_ago = date.today() - timedelta(days=90)
         self.video_lock = threading.Lock()
         self.state_lock = threading.Lock()
         self.stop_video_flag = False
@@ -123,6 +186,8 @@ class QuanLog:
         self.index_lock = threading.Lock()
         self.search_index = []
         self.search_delay = None
+        self._search_scheduled_keyword = ''
+        self._log_font_apply_after_id = None
         self.original_cache = {}
         self.cache_lock = threading.Lock()
         self._file_scan_generation = 0
@@ -136,6 +201,7 @@ class QuanLog:
         self._resize_after_id = None
         self._size_enforce_after_id = None
         self._applying_window_scale = False
+        self._last_root_geometry = None
         cpu_count = os.cpu_count() or 4
         max_workers = max(4, min(cpu_count // 2, 16))
         self.thread_pool = ThreadPoolExecutor(max_workers=max_workers)
@@ -148,9 +214,9 @@ class QuanLog:
         self.audio_playing = False
         self.audio_temp_path = None
         self.audio_alias = f'quanlog_audio_{id(self)}'
-        self._setup_logger()
         self._init_mixed_fonts()
         self._init_ui()
+        self._setup_dnd()
         self._setup_mixed_fonts_for_widgets()
         self._capture_ui_scale_state()
         self.log_consumer_thread = threading.Thread(target=self._start_log_consumer, daemon=True)
@@ -161,36 +227,40 @@ class QuanLog:
         self.root.bind_all('<Control-C>', self._copy_selected_to_clipboard)
         self.root.bind_all('<Control-f>', self._on_ctrl_f_search)
         self.root.bind_all('<Control-F>', self._on_ctrl_f_search)
+        self.root.bind('<F5>', self._on_refresh_hotkey)
         self.root.update_idletasks()
         self.center_window()
         self.root.deiconify()
         self.root.update_idletasks()
-        self._enable_maximize_button()
+        self._disable_maximize_button()
         self._ui_ready = True
         self.root.bind('<Configure>', self._on_root_configure, add='+')
         self._refresh_file_list()
+        self._preview_watch_after_id = self.root.after(PREVIEW_REFRESH_INTERVAL_MS, self._watch_preview_file)
         self.root.after(100, self._capture_media_base_size)
+
     def _setup_logger(self):
-        try:
-            os.makedirs(self.log_file_path.parent, exist_ok=True)
-        except Exception:
-            pass
         self.logger = logging.getLogger('QuanLog')
         self.logger.setLevel(logging.DEBUG if DEBUG_MODE else logging.INFO)
-        if not self.logger.handlers:
-            file_handler = logging.FileHandler(self.log_file_path, encoding='utf-8')
-            file_handler.setLevel(logging.DEBUG)
-            formatter = logging.Formatter('%(message)s')
-            file_handler.setFormatter(formatter)
-            self.logger.addHandler(file_handler)
-            if DEBUG_MODE:
-                console_handler = logging.StreamHandler()
-                console_handler.setLevel(logging.DEBUG)
-                console_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-                self.logger.addHandler(console_handler)
-                return None
-            return None
-    def _write_log_record(self, record: dict):
+        for handler in list(self.logger.handlers):
+            try:
+                handler.close()
+            except Exception:
+                pass
+            try:
+                self.logger.removeHandler(handler)
+            except Exception:
+                pass
+        if DEBUG_MODE:
+            console_handler = logging.StreamHandler()
+            console_handler.setLevel(logging.DEBUG)
+            console_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+            self.logger.addHandler(console_handler)
+        else:
+            self.logger.addHandler(logging.NullHandler())
+        return None
+
+    def _write_log_record(self, record: dict, project_dir=None):
         line = None
         try:
             if record.get('type') == 'TEXT_SAVE':
@@ -205,18 +275,36 @@ class QuanLog:
             except Exception:
                 return None
         try:
-            self.logger.info(line)
+            if project_dir is None:
+                project_dir = getattr(self, 'current_project_dir', None)
+            if project_dir is None:
+                return None
+            project_dir = Path(project_dir)
+            year = str(record.get('time', ''))[:4]
+            if not year.isdigit():
+                year = datetime.now().strftime('%Y')
+            log_path = project_dir / year / f"{year}.log"
+            with self.project_log_lock:
+                try:
+                    os.makedirs(log_path.parent, exist_ok=True)
+                except Exception:
+                    pass
+                with open(log_path, 'a', encoding='utf-8') as log_file:
+                    log_file.write(line + '\n')
         except Exception:
             pass
         return None
+
     def _setup_window(self):
         scaled_width = max(ui_px(200), int(WINDOW_BASE_WIDTH * SCALE_RATIO))
         scaled_height = max(ui_px(200), int(WINDOW_BASE_HEIGHT * SCALE_RATIO))
         self._window_base_size = (scaled_width, scaled_height)
         self.root.geometry(f"{scaled_width}x{scaled_height}")
         self.root.minsize(scaled_width, scaled_height)
-        self.root.resizable(True, True)
-    def _enable_maximize_button(self):
+        self.root.maxsize(scaled_width, scaled_height)
+        self.root.resizable(False, False)
+
+    def _disable_maximize_button(self):
         if sys.platform != 'win32':
             return None
         try:
@@ -233,16 +321,16 @@ class QuanLog:
             user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
             user32.SetWindowPos.restype = wintypes.BOOL
             GWL_STYLE = -16
+            WS_MINIMIZEBOX = 0x00020000
             WS_MAXIMIZEBOX = 0x00010000
             WS_THICKFRAME = 0x00040000
             style = user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
-            style = (style | WS_MAXIMIZEBOX) & ~WS_THICKFRAME
+            style = (style | WS_MINIMIZEBOX) & ~(WS_MAXIMIZEBOX | WS_THICKFRAME)
             user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style)
             user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0020 | 0x0001 | 0x0002 | 0x0004)
         except Exception:
             pass
         return None
-
 
     def _setup_no_border_styles(self):
         try:
@@ -255,24 +343,129 @@ class QuanLog:
             style.configure('Horizontal.TScrollbar', borderwidth=0, relief='flat', troughcolor=bg)
             style.configure('NoBorder.Treeview', borderwidth=0, relief='flat', background=bg, fieldbackground=bg)
             style.layout('NoBorder.Treeview', [('NoBorder.Treeview.treearea', {'sticky': 'nswe'})])
+            style.map('NoBorder.Treeview', background=[('selected', '#d9d9d9')], foreground=[('selected', '#212529')])
         except Exception:
             return None
-    def _init_paths(self):
+
+    def _update_project_paths(self, project_dir=None):
         now = datetime.now()
         year = now.strftime('%Y')
         month = now.strftime('%m')
         day = now.strftime('%d')
-        self.current_year = year
-        self.last_year = str(int(year) - 1)
-        self.date_path = self.current_dir / year / month / day
+        project_dir = Path(project_dir) if project_dir is not None else None
+        if project_dir is None:
+            self.date_path = None
+            self.text_save_path = None
+            return None
+        self.date_path = project_dir / year / month / day
         self.text_save_path = self.date_path / f"{now.strftime('%Y%m%d')}.txt"
-        self.log_file_path = self.current_dir / year / f"{year}.log"
+        return None
+
+    @staticmethod
+    def _is_project_name(name):
+        if not name or name.startswith('.') or name.startswith('__'):
+            return False
+        if re.fullmatch(r'\d{4}', name):
+            return False
+        return True
+
+    def _list_project_dirs(self):
+        projects = []
+        try:
+            root = self.current_dir
+            if not root.exists():
+                return projects
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir() and self._is_project_name(entry.name):
+                            projects.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except Exception:
+            self.logger.exception('list project dirs failed')
+        projects.sort(key=lambda path: path.name.casefold())
+        return projects
+
+    def _project_dir_for_path(self, file_path):
+        try:
+            root = self.current_dir.resolve()
+            file_path = Path(file_path).resolve()
+            relative = file_path.relative_to(root)
+            if len(relative.parts) >= 2:
+                name = relative.parts[0]
+                candidate = root / name
+                if self._is_project_name(name) and candidate.is_dir():
+                    return candidate
+        except Exception:
+            pass
+        return None
+
+    def _project_name_from_item(self, item_id, item=None):
+        try:
+            if item is None:
+                item = self.file_tree.item(item_id)
+            tags = item.get('tags') or ()
+            if 'project' not in tags:
+                return None
+            text = item.get('text', '')
+            if text.startswith(PROJECT_PREFIX):
+                return text[len(PROJECT_PREFIX):].strip()
+        except Exception:
+            pass
+        return None
+
+    def _update_active_project_highlight(self):
+        try:
+            for project_name, item_id in list(self.project_tree_items.items()):
+                try:
+                    tags = ('project', 'active_project') if project_name == self.current_project else ('project',)
+                    self.file_tree.item(item_id, tags=tags)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return None
+
+    def _refresh_upload_button_state(self):
+        try:
+            if getattr(self, 'is_working', False):
+                self.upload_btn.config(state=DISABLED)
+                return None
+            text = self.text_input.get('1.0', END).strip()
+            has_input = bool(text) or bool(getattr(self, 'selected_files', None))
+            has_project = getattr(self, 'current_project_dir', None) is not None
+            self.upload_btn.config(state=NORMAL if has_input and has_project else DISABLED)
+        except Exception:
+            pass
+        return None
+
+    def _select_project(self, project_name):
+        try:
+            if not self._is_project_name(project_name):
+                return None
+            project_dir = self.current_dir / project_name
+            if not project_dir.is_dir():
+                return None
+            changed = project_name != self.current_project
+            self.current_project = project_name
+            self.current_project_dir = project_dir
+            self._update_project_paths(project_dir)
+            self._update_active_project_highlight()
+            self._refresh_upload_button_state()
+            if changed:
+                self.log_queue.put(f"Project selected: {project_name}")
+        except Exception:
+            self.logger.exception('select project failed')
+        return None
+
     def _init_ui(self):
         self.main_frame = ttkbs.Frame(self.root)
         self.main_frame.pack(fill=BOTH, expand=True, padx=ui_px(5), pady=0)
         self._create_left_panel(self.main_frame)
         self._create_preview_panel(self.main_frame)
         self._create_file_list_panel(self.main_frame)
+
     def _create_left_panel(self, parent):
         frame = ttkbs.Frame(parent, width=ui_px(350))
         frame.pack(side=LEFT, fill=BOTH, padx=0, pady=ui_px(5))
@@ -302,6 +495,7 @@ class QuanLog:
         self.log_text.config(state=DISABLED)
         self.log_text.bind('<MouseWheel>', self._on_mouse_wheel)
         return frame
+
     def _create_preview_panel(self, parent):
         try:
             preview_bg = self.root.cget('background')
@@ -341,6 +535,7 @@ class QuanLog:
         self.preview_right_line.grid(row=0, column=2, sticky='ns', padx=(ui_px(6), 0))
         self.text_view.tkraise()
         return frame
+
     def _create_file_list_panel(self, parent):
         frame = ttkbs.Frame(parent, width=ui_px(200))
         frame.pack(side=RIGHT, fill=BOTH, expand=True)
@@ -362,7 +557,15 @@ class QuanLog:
         self.file_tree.bind('<<TreeviewSelect>>', self._on_file_click)
         self.file_tree.bind('<Double-1>', self._on_file_double_click)
         self.file_tree.bind('<Delete>', self._on_delete_file)
+        self.file_tree.bind('<Configure>', self._on_file_tree_configure, add='+')
+        try:
+            self.project_tree_font = tkfont.Font(font=self.default_ui_font, weight='bold')
+            self.file_tree.tag_configure('project', font=self.project_tree_font)
+            self.file_tree.tag_configure('active_project', font=self.project_tree_font)
+        except Exception:
+            pass
         return frame
+
     @staticmethod
     def _parse_int_values(value):
         try:
@@ -376,6 +579,7 @@ class QuanLog:
             return (int(float(value)),)
         except Exception:
             return ()
+
     @classmethod
     def _parse_pad_pair(cls, value):
         values = cls._parse_int_values(value)
@@ -384,10 +588,12 @@ class QuanLog:
         if len(values) == 1:
             return (values[0], values[0])
         return (values[0], values[1])
+
     @classmethod
     def _parse_scale_values(cls, value):
         values = cls._parse_int_values(value)
         return values if values else (0,)
+
     @staticmethod
     def _scale_base_value(base_value, factor):
         try:
@@ -396,6 +602,7 @@ class QuanLog:
             return max(0, int(round(base_value * factor)))
         except Exception:
             return base_value
+
     def _capture_ui_scale_state(self):
         global WINDOW_SCALE_FACTOR
         WINDOW_SCALE_FACTOR = 1.0
@@ -403,11 +610,6 @@ class QuanLog:
         self._pixel_option_records = []
         self._padding_records = []
         self._font_records = []
-        if not hasattr(self, '_window_base_size'):
-            self._window_base_size = (
-                max(200, int(WINDOW_BASE_WIDTH * SCALE_RATIO)),
-                max(200, int(WINDOW_BASE_HEIGHT * SCALE_RATIO)),
-            )
         pixel_widgets = (
             (self.left_panel_frame, 'width'),
             (self.preview_panel_frame, 'width'),
@@ -429,6 +631,7 @@ class QuanLog:
                 self._pixel_option_records.append((widget, option, base_value))
             except Exception:
                 pass
+
         def collect_padding(widget):
             try:
                 children = widget.winfo_children()
@@ -465,7 +668,7 @@ class QuanLog:
             self._main_frame_base_padx = 0
             self._main_frame_base_pady = 0
         seen_fonts = set()
-        for attr in ('en_font_14', 'cn_font_14', 'en_font_15', 'cn_font_15', 'en_font_10', 'cn_font_10', 'label_font_10_bold', 'default_ui_font'):
+        for attr in ('en_font_14', 'cn_font_14', 'en_font_15', 'cn_font_15', 'en_font_10', 'label_font_10_bold', 'default_ui_font'):
             font = getattr(self, attr, None)
             if font is None or id(font) in seen_fonts:
                 continue
@@ -482,6 +685,7 @@ class QuanLog:
             self._tree_rowheight_base = int(float(value)) if value not in ('', None) else ui_px(20)
         except Exception:
             self._tree_rowheight_base = ui_px(20)
+
     def _on_root_configure(self, event=None):
         try:
             if event is not None and event.widget is not self.root:
@@ -492,6 +696,10 @@ class QuanLog:
                 state = self.root.state()
                 width = self.root.winfo_width()
                 height = self.root.winfo_height()
+                geometry = (state, width, height)
+                if geometry == self._last_root_geometry:
+                    return None
+                self._last_root_geometry = geometry
                 base_width, base_height = self._window_base_size
                 if state == 'normal' and width > 1 and height > 1 and (width, height) != (base_width, base_height) and self._size_enforce_after_id is None:
                     self._size_enforce_after_id = self.root.after(150, self._enforce_initial_window_size)
@@ -502,16 +710,19 @@ class QuanLog:
         except Exception:
             self.logger.exception('root configure failed')
         return None
+
     def _refresh_tree_display_names(self):
         try:
+            filename_width = self._filename_available_width()
+
             def walk(parent):
                 for item_id in self.file_tree.get_children(parent):
                     item = self.file_tree.item(item_id)
                     values = item.get('values', [])
-                    if values and values[0]:
+                    if values and values[0] and 'file' in (item.get('tags') or ()):
                         try:
                             prefix = '[Deleting...] ' if item['text'].startswith('[Deleting...]') else ''
-                            name = self._truncate_filename(os.path.basename(values[0]))
+                            name = self._truncate_filename(os.path.basename(values[0]), filename_width)
                             self.file_tree.item(item_id, text=prefix + name)
                         except Exception:
                             pass
@@ -520,6 +731,18 @@ class QuanLog:
         except Exception:
             pass
         return None
+
+    def _on_file_tree_configure(self, event=None):
+        try:
+            width = event.width if event is not None else self.file_tree.winfo_width()
+            if width <= 1 or width == getattr(self, '_last_file_tree_width', None):
+                return None
+            self._last_file_tree_width = width
+            self.root.after_idle(self._refresh_tree_display_names)
+        except Exception:
+            pass
+        return None
+
     def _apply_window_scale(self):
         global WINDOW_SCALE_FACTOR
         self._resize_after_id = None
@@ -598,6 +821,7 @@ class QuanLog:
             if video_playing and self._video_display_suspended:
                 self._resume_video_after_scale()
             self._applying_window_scale = False
+
     def _enforce_initial_window_size(self):
         self._size_enforce_after_id = None
         try:
@@ -609,6 +833,7 @@ class QuanLog:
         except Exception:
             pass
         return None
+
     def _capture_media_base_size(self, retries=20):
         try:
             width = self.media_view.winfo_width()
@@ -625,6 +850,7 @@ class QuanLog:
             except Exception:
                 pass
         return None
+
     def center_window(self):
         self.root.update_idletasks()
         screen_width = self.root.winfo_screenwidth()
@@ -634,36 +860,109 @@ class QuanLog:
         x = (screen_width - window_width) // 2
         y = (screen_height - window_height) // 2
         self.root.geometry(f"+{x}+{y}")
+
     @staticmethod
     def _on_mouse_wheel(event):
         event.widget.yview_scroll(-int(event.delta / 120), 'units')
         return 'break'
-    def _truncate_filename(self, filename, max_width=180):
+
+    def _filename_available_width(self):
         try:
-            scale = (SCALE_RATIO if SCALE_RATIO else 1.0) * (WINDOW_SCALE_FACTOR if WINDOW_SCALE_FACTOR else 1.0)
-            char_width = 7 * scale
-            max_width = max_width * scale
-            display_width = 0
-            for ch in filename:
-                if '一' <= ch:
-                    display_width += char_width * 2
-                else:
-                    display_width += char_width
-            if display_width <= max_width:
+            tree_width = self.file_tree.winfo_width()
+            if tree_width <= 1:
+                return None
+            indent = 20
+            try:
+                indent_value = ttkbs.Style().lookup('NoBorder.Treeview', 'indent')
+                if indent_value not in ('', None):
+                    indent = int(float(indent_value))
+            except Exception:
+                pass
+            # File rows are two levels deep, followed by Tk's ~18px item indicator slot.
+            text_offset = indent * 2 + 18
+            return max(1, tree_width - text_offset - 8)
+        except Exception:
+            return None
+
+    def _truncate_filename(self, filename, max_width=None):
+        try:
+            if max_width is None:
+                max_width = self._filename_available_width()
+            if not max_width:
+                max_width = max(1, ui_px(180))
+            font = self.default_ui_font
+            if font is None:
+                try:
+                    font = tkfont.nametofont('TkDefaultFont')
+                except Exception:
+                    font = None
+            if font is not None:
+                def measure(text):
+                    return font.measure(text)
+            else:
+                scale = (SCALE_RATIO if SCALE_RATIO else 1.0) * (WINDOW_SCALE_FACTOR if WINDOW_SCALE_FACTOR else 1.0)
+                char_width = max(1.0, 7 * scale)
+
+                def measure(text):
+                    return sum(char_width * (2 if '一' <= ch else 1) for ch in text)
+            max_width = int(max_width)
+            if measure(filename) <= max_width:
                 return filename
-            name, ext = os.path.splitext(filename)
-            if len(name) <= 8:
+            stem, ext = os.path.splitext(filename)
+            if not stem:
                 return filename
-            ext_width = sum((char_width * 2 if '一' <= ch else char_width) for ch in ext)
-            available_chars = max(6, int((max_width - ext_width - 20 * scale) // char_width))
-            keep_chars = max(3, min(len(name) // 2, available_chars // 2, 10))
-            dot_width = char_width * 3
-            while keep_chars > 3:
-                kept_width = sum((char_width * 2 if '一' <= ch else char_width) for ch in (name[:keep_chars] + name[-keep_chars:]))
-                if kept_width + dot_width + ext_width <= max_width:
+            ellipsis = '...'
+            available = max_width - measure(ext) - measure(ellipsis)
+            if available <= 0:
+                if measure(ellipsis + ext) <= max_width:
+                    return ellipsis + ext
+                return filename
+
+            def fit_prefix(text, budget):
+                low, high = 0, len(text)
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    if measure(text[:mid]) <= budget:
+                        low = mid
+                    else:
+                        high = mid - 1
+                return low
+
+            def fit_suffix(text, budget):
+                low, high = 0, len(text)
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    width = measure(text[-mid:]) if mid else 0
+                    if width <= budget:
+                        low = mid
+                    else:
+                        high = mid - 1
+                return low
+            prefix_len = fit_prefix(stem, available // 2)
+            suffix_len = fit_suffix(stem, available - available // 2)
+            while prefix_len + suffix_len < len(stem):
+                prefix_width = measure(stem[:prefix_len])
+                suffix_width = measure(stem[-suffix_len:]) if suffix_len else 0
+                choices = ('prefix', 'suffix') if prefix_width <= suffix_width else ('suffix', 'prefix')
+                added = False
+                for side in choices:
+                    if side == 'prefix':
+                        candidate_width = measure(stem[:prefix_len + 1]) + suffix_width
+                        if candidate_width <= available:
+                            prefix_len += 1
+                            added = True
+                            break
+                    else:
+                        candidate_suffix = stem[len(stem) - suffix_len - 1:]
+                        candidate_width = prefix_width + measure(candidate_suffix)
+                        if candidate_width <= available:
+                            suffix_len += 1
+                            added = True
+                            break
+                if not added:
                     break
-                keep_chars -= 1
-            return f"{name[:keep_chars]}...{name[-keep_chars:]}{ext}"
+            suffix = stem[-suffix_len:] if suffix_len else ''
+            return f"{stem[:prefix_len]}{ellipsis}{suffix}{ext}"
         except Exception:
             try:
                 if len(filename) <= 30:
@@ -672,6 +971,7 @@ class QuanLog:
                 return f"{name[:15]}...{name[-10:]}{ext}"
             except Exception:
                 return filename
+
     @staticmethod
     def get_unique_path(target_dir, original_name, is_text_log=False):
         target_dir = Path(target_dir)
@@ -684,6 +984,7 @@ class QuanLog:
             target_path = target_dir / f"{name}-{count}{ext}"
             count += 1
         return str(target_path)
+
     def _start_log_consumer(self):
         def consume_loop():
             while not self.stop_event.is_set():
@@ -702,6 +1003,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('start_log_consumer crashed')
             return None
+
     def _append_log(self, content):
         time_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         log_line = f"[{time_str}] {content}\n"
@@ -710,19 +1012,29 @@ class QuanLog:
             self.log_text.insert('1.0', log_line)
             self.log_text.see('1.0')
             self.log_text.config(state=DISABLED)
-            apply_func = self.mixed_font_apply.get(getattr(self, 'log_text', None))
+            apply_func = self.mixed_font_apply.get(self.log_text)
             if callable(apply_func):
+                previous = self._log_font_apply_after_id
+                if previous is not None:
+                    try:
+                        self.root.after_cancel(previous)
+                    except Exception:
+                        pass
+
+                def run_apply():
+                    self._log_font_apply_after_id = None
+                    apply_func()
                 try:
-                    self.root.after(20, apply_func)
+                    self._log_font_apply_after_id = self.root.after(20, run_apply)
                 except Exception:
                     self.logger.exception('apply mixed font failed for log_text')
-                    return None
                 return None
             return None
         except Exception:
             self.logger.exception('append_log failed')
             return None
-    def write_log(self, log_type, **kwargs):
+
+    def write_log(self, log_type, project_dir=None, **kwargs):
         if log_type not in LOG_TYPE_MAP:
             return None
         label, ui_template = LOG_TYPE_MAP[log_type]
@@ -744,22 +1056,144 @@ class QuanLog:
                     filename = kwargs.get('filename', '')
                     record['filename'] = filename
                     ui_msg = ui_template.format(filename=filename)
-            self._write_log_record(record)
+            self._write_log_record(record, project_dir)
             self.log_queue.put(ui_msg)
         except Exception:
             self.logger.exception('write_log failed')
             return None
+
     def _on_text_change(self, event):
         try:
             if self.text_input.edit_modified():
-                text = self.text_input.get('1.0', END).strip()
                 if not self.is_working:
-                    self.upload_btn.config(state=NORMAL if text or self.selected_files else DISABLED)
+                    self._refresh_upload_button_state()
                 self.text_input.edit_modified(False)
                 return None
         except Exception:
             self.logger.exception('_on_text_change failed')
             return None
+
+    def _init_dnd(self):
+        if not HAS_TKDND:
+            return None
+        try:
+            tkinterdnd2.TkinterDnD.require(self.root)
+            self.dnd_enabled = True
+        except Exception:
+            self.dnd_enabled = False
+            try:
+                self.logger.exception('initialize drag and drop failed')
+            except Exception:
+                pass
+        return None
+
+    def _setup_dnd(self):
+        if not getattr(self, 'dnd_enabled', False):
+            try:
+                self.log_queue.put('Drag and drop unavailable: pip install tkinterdnd2')
+            except Exception:
+                pass
+            return None
+        try:
+            self.main_frame.drop_target_register(DND_FILES_TYPE)
+            self.main_frame.dnd_bind('<<Drop>>', self._on_files_dropped)
+        except Exception:
+            self.logger.exception('setup drop target failed')
+        try:
+            self.file_tree.drag_source_register(1, DND_FILES_TYPE)
+            self.file_tree.dnd_bind('<<DragInitCmd>>', self._on_file_drag_init)
+        except Exception:
+            self.logger.exception('setup drag source failed')
+        return None
+
+    def _set_selected_files(self, files):
+        normalized = []
+        try:
+            for file_path in files:
+                try:
+                    path = os.path.abspath(os.fspath(file_path))
+                    if os.path.isfile(path):
+                        normalized.append(path)
+                except (TypeError, ValueError):
+                    continue
+            self.selected_files = list(dict.fromkeys(normalized))
+        except Exception:
+            self.selected_files = []
+        if self.selected_files:
+            self.log_queue.put(f"{len(self.selected_files)} files selected")
+        self._refresh_upload_button_state()
+        return None
+
+    def _on_files_dropped(self, event):
+        if not getattr(self, 'dnd_enabled', False):
+            return DND_REFUSE_ACTION
+        try:
+            raw_data = getattr(event, 'data', '')
+            if isinstance(raw_data, (tuple, list)):
+                paths = list(raw_data)
+            elif raw_data:
+                paths = list(self.root.tk.splitlist(raw_data))
+            else:
+                paths = []
+        except Exception:
+            self.logger.exception('parse dropped files failed')
+            return DND_REFUSE_ACTION
+        files = []
+        for path in paths:
+            try:
+                if os.path.isfile(path):
+                    files.append(path)
+            except Exception:
+                continue
+        if not files:
+            self.log_queue.put('Drop ignored: no files')
+            return DND_REFUSE_ACTION
+        if self.is_working:
+            self.log_queue.put('Task is running, please wait!')
+            return DND_REFUSE_ACTION
+        try:
+            self._set_selected_files(files)
+        except Exception:
+            self.logger.exception('apply dropped files failed')
+            return DND_REFUSE_ACTION
+        return DND_COPY_ACTION
+
+    def _get_drag_files(self, event=None):
+        paths = []
+        try:
+            selection = self.file_tree.selection()
+            for item_id in selection:
+                item = self.file_tree.item(item_id)
+                if 'file' not in (item.get('tags') or ()):
+                    continue
+                file_path = self._get_tree_item_path(item_id, item)
+                if file_path and os.path.isfile(file_path):
+                    paths.append(file_path)
+            if not paths and event is not None:
+                y_root = getattr(event, 'y_root', None)
+                if y_root is not None:
+                    y = int(y_root) - self.file_tree.winfo_rooty()
+                    item_id = self.file_tree.identify_row(y)
+                    if item_id:
+                        file_path = self._get_tree_item_path(item_id)
+                        if file_path and os.path.isfile(file_path):
+                            paths.append(file_path)
+        except Exception:
+            self.logger.exception('get drag files failed')
+        return list(dict.fromkeys(paths))
+
+    def _on_file_drag_init(self, event):
+        if not getattr(self, 'dnd_enabled', False):
+            return (DND_REFUSE_ACTION,)
+        try:
+            paths = self._get_drag_files(event)
+        except Exception:
+            self.logger.exception('collect drag files failed')
+            paths = []
+        if not paths:
+            return (DND_REFUSE_ACTION,)
+        return (DND_COPY_ACTION, DND_FILES_TYPE, tuple(paths))
+
     def _select_files(self):
         if self.is_working:
             Messagebox.show_info('Info', 'Task is running, please wait!')
@@ -768,16 +1202,18 @@ class QuanLog:
         if not files:
             return None
         try:
-            self.selected_files = [f for f in dict.fromkeys(files) if os.path.isfile(f)]
-            self.log_queue.put(f"{len(self.selected_files)} files selected")
-            text = self.text_input.get('1.0', END).strip()
-            self.upload_btn.config(state=NORMAL if text or self.selected_files else DISABLED)
+            self._set_selected_files(files)
         except Exception:
             self.logger.exception('select_files error')
             return None
+
     def _upload_files(self):
         if self.is_working:
             Messagebox.show_info('Info', 'Task is running!')
+            return None
+        if getattr(self, 'current_project_dir', None) is None:
+            Messagebox.show_info('Info', 'Please select a project first!')
+            self._refresh_upload_button_state()
             return None
         try:
             text = self.text_input.get('1.0', END).strip()
@@ -786,41 +1222,38 @@ class QuanLog:
             self.logger.exception('upload submit error')
             return None
         if not text and not files:
-            try:
-                self.upload_btn.config(state=DISABLED)
-            except Exception:
-                pass
+            self._refresh_upload_button_state()
             return None
+        self._update_project_paths(self.current_project_dir)
+        project_dir = self.current_project_dir
+        date_path = self.date_path
+        text_save_path = self.text_save_path
         self._set_working_state(True)
         try:
-            self.thread_pool.submit(self._upload_worker, text, files)
+            self.thread_pool.submit(self._upload_worker, text, files, project_dir, date_path, text_save_path)
         except Exception:
             self.logger.exception('upload submit error')
             self._set_working_state(False)
-            try:
-                self.upload_btn.config(state=NORMAL if text or files else DISABLED)
-            except Exception:
-                pass
             return None
+
     def _on_ctrl_f_search(self, event=None):
         self.search_entry.focus_set()
         self.search_entry.select_range(0, END)
         return 'break'
-    def _upload_worker(self, text=None, files=None):
+
+    def _upload_worker(self, text, files, project_dir, date_path, text_save_path):
         text_target = None
         try:
-            if text is None:
-                text = self.text_input.get('1.0', END).strip()
-            if files is None:
-                files = list(self.selected_files)
-            self.root.after(0, self._set_working_state, True)
-            os.makedirs(self.date_path, exist_ok=True)
+            project_dir = Path(project_dir)
+            date_path = Path(date_path)
+            text_save_path = Path(text_save_path)
+            os.makedirs(date_path, exist_ok=True)
             if text:
-                target = self.get_unique_path(self.text_save_path.parent, self.text_save_path.name, True)
+                target = self.get_unique_path(text_save_path.parent, text_save_path.name, True)
                 try:
                     with open(target, 'a', encoding='utf-8') as file:
                         file.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n\n")
-                    self.write_log('text', content=text)
+                    self.write_log('text', project_dir=project_dir, content=text)
                     text_target = target
                 except Exception:
                     self.logger.exception('writing daily text failed')
@@ -828,15 +1261,15 @@ class QuanLog:
                 try:
                     if os.path.isfile(src):
                         filename = os.path.basename(src)
-                        is_text_log = bool(filename.endswith('.txt') and re.match('^\\d{8}\\.txt$', filename))
-                        target = self.get_unique_path(self.date_path, filename, is_text_log)
+                        is_text_log = bool(DAILY_TEXT_FILENAME_PATTERN.fullmatch(filename))
+                        target = self.get_unique_path(date_path, filename, is_text_log)
                         shutil.copyfile(src, target)
                         try:
                             os.chmod(target, stat.S_IWUSR | stat.S_IRUSR)
                         except Exception:
                             pass
                         size = round(os.path.getsize(src) / 1024, 2)
-                        self.write_log('file', filename=os.path.basename(target), size=size)
+                        self.write_log('file', project_dir=project_dir, filename=os.path.basename(target), size=size)
                 except Exception:
                     self.logger.exception('file copy error')
                     continue
@@ -847,292 +1280,292 @@ class QuanLog:
                 self.root.after(0, self._finish_upload, text_target)
             except Exception:
                 pass
+
     def _set_working_state(self, working):
         self.is_working = working
-        self.upload_btn.config(state=DISABLED if working else NORMAL)
         self.select_btn.config(state=DISABLED if working else NORMAL)
+        if working:
+            self.upload_btn.config(state=DISABLED)
+        else:
+            self._refresh_upload_button_state()
+
     def _finish_upload(self, text_target=None):
         try:
             self.selected_files.clear()
             self.text_input.delete('1.0', END)
             self.text_input.edit_modified(False)
-            self.upload_btn.config(state=DISABLED)
             self.select_btn.config(state=NORMAL)
             self.is_working = False
+            self._refresh_upload_button_state()
             self._refresh_file_list()
             if text_target:
                 self._preview_file(text_target)
         except Exception:
             self.logger.exception('_finish_upload failed')
             return None
-    def _refresh_file_list(self, today_only=False):
+
+    def _refresh_file_list(self):
         try:
             with self.cache_lock:
                 self._file_scan_generation = getattr(self, '_file_scan_generation', 0) + 1
                 generation = self._file_scan_generation
-            if today_only:
-                self.thread_pool.submit(self._load_today_files_worker, generation)
-                return None
             self.thread_pool.submit(self._load_files_worker, generation)
         except Exception:
             self.logger.exception('refresh_file_list submit failed')
             return None
-    def _load_files_worker(self, generation=None):
-        cache = {}
+
+    def _on_refresh_hotkey(self, event=None):
         try:
-            root = self.current_dir
-            if root.exists():
+            self._refresh_file_list()
+            self.log_queue.put('Project list refreshed')
+        except Exception:
+            self.logger.exception('refresh hotkey failed')
+        return 'break'
+
+    def _scan_project_files(self, project_dir, generation=None):
+        dates = {}
+        try:
+            root = Path(project_dir)
+            if not root.exists():
+                return dates
+            today = date.today()
+            cutoff = today - timedelta(days=90)
+            allowed_years = {str(today.year), str(today.year - 1)}
+            if generation is not None and generation != self._file_scan_generation:
+                return dates
+            try:
+                with os.scandir(root) as entries:
+                    year_entries = list(entries)
+            except OSError:
+                self.logger.exception('load files error')
+                year_entries = []
+            for year_entry in year_entries:
+                if generation is not None and generation != self._file_scan_generation:
+                    return dates
+                if not year_entry.is_dir() or not year_entry.name.isdigit() or len(year_entry.name) != 4:
+                    continue
+                if year_entry.name not in allowed_years:
+                    continue
                 try:
-                    year_entries = list(os.scandir(root))
+                    with os.scandir(year_entry.path) as entries:
+                        month_entries = list(entries)
                 except OSError:
                     self.logger.exception('load files error')
-                    year_entries = []
-                for year_entry in year_entries:
-                    if not year_entry.is_dir() or not year_entry.name.isdigit() or len(year_entry.name) != 4:
-                        continue
-                    if year_entry.name not in {self.current_year, self.last_year}:
+                    continue
+                for month_entry in month_entries:
+                    if generation is not None and generation != self._file_scan_generation:
+                        return dates
+                    if not month_entry.is_dir() or not month_entry.name.isdigit() or len(month_entry.name) != 2:
                         continue
                     try:
-                        month_entries = list(os.scandir(year_entry.path))
+                        with os.scandir(month_entry.path) as entries:
+                            day_entries = list(entries)
                     except OSError:
                         self.logger.exception('load files error')
                         continue
-                    for month_entry in month_entries:
-                        if not month_entry.is_dir() or not month_entry.name.isdigit() or len(month_entry.name) != 2:
+                    for day_entry in day_entries:
+                        if not day_entry.is_dir() or not day_entry.name.isdigit() or len(day_entry.name) != 2:
                             continue
+                        date_str = f"{year_entry.name}-{month_entry.name}-{day_entry.name}"
                         try:
-                            day_entries = list(os.scandir(month_entry.path))
+                            day_date = date(int(year_entry.name), int(month_entry.name), int(day_entry.name))
+                        except ValueError:
+                            continue
+                        if day_date < cutoff:
+                            continue
+                        files = []
+                        try:
+                            with os.scandir(day_entry.path) as file_entries:
+                                for file_entry in file_entries:
+                                    try:
+                                        if file_entry.is_file() and not file_entry.name.endswith('.log'):
+                                            files.append(str(Path(file_entry.path)))
+                                    except OSError:
+                                        continue
                         except OSError:
                             self.logger.exception('load files error')
                             continue
-                        for day_entry in day_entries:
-                            if not day_entry.is_dir() or not day_entry.name.isdigit() or len(day_entry.name) != 2:
-                                continue
-                            date_str = f"{year_entry.name}-{month_entry.name}-{day_entry.name}"
-                            try:
-                                day_date = datetime.strptime(date_str, '%Y-%m-%d').date()
-                            except ValueError:
-                                continue
-                            if day_date < self.ninety_days_ago:
-                                continue
-                            files = []
-                            try:
-                                with os.scandir(day_entry.path) as file_entries:
-                                    for file_entry in file_entries:
-                                        try:
-                                            if file_entry.is_file() and not file_entry.name.endswith('.log'):
-                                                files.append(str(Path(file_entry.path)))
-                                        except OSError:
-                                            continue
-                            except OSError:
-                                self.logger.exception('load files error')
-                                continue
-                            if files:
-                                cache[date_str] = files
+                        if files:
+                            dates[date_str] = files
+        except Exception:
+            self.logger.exception('load files error')
+        return dates
+
+    def _load_files_worker(self, generation=None):
+        cache = {}
+        try:
+            for project_dir in self._list_project_dirs():
+                if generation is not None and generation != self._file_scan_generation:
+                    return None
+                try:
+                    cache[project_dir.name] = self._scan_project_files(project_dir, generation)
+                except Exception:
+                    self.logger.exception('load project files error')
+                    cache[project_dir.name] = {}
+                if generation is not None and generation != self._file_scan_generation:
+                    return None
         except Exception:
             self.logger.exception('load files error')
         try:
             with self.cache_lock:
-                current_generation = getattr(self, '_file_scan_generation', generation)
-                stale = generation is not None and generation != current_generation
+                stale = generation is not None and generation != self._file_scan_generation
                 if not stale:
-                    self.original_cache = {date_str: list(files) for date_str, files in cache.items()}
+                    self.original_cache = cache
             if not stale:
                 self._rebuild_index(cache)
                 self.root.after(0, self._update_file_tree, cache)
         except Exception:
             self.logger.exception('load files error')
         return None
+
     def _rebuild_index(self, cache):
         new_index = []
         try:
-            for date_str, files in cache.items():
-                for file_path in files:
-                    name = os.path.basename(file_path)
-                    new_index.append({'name': name.lower(), 'path': file_path, 'date': date_str})
+            for project_name, dates in cache.items():
+                for date_str, files in dates.items():
+                    for file_path in files:
+                        name = os.path.basename(file_path)
+                        new_index.append({'project': project_name, 'name': name.lower(), 'path': file_path, 'date': date_str})
         except Exception:
             self.logger.exception('rebuild index loop error')
         with self.index_lock:
             self.search_index = new_index
-    def _load_today_files_worker(self, generation=None):
+
+    def _capture_tree_open_state(self):
         try:
-            now = datetime.now()
-            year = now.strftime('%Y')
-            month = now.strftime('%m')
-            day = now.strftime('%d')
-            date_str = f"{year}-{month}-{day}"
-            day_path = self.current_dir / year / month / day
-            files = []
-            if day_path.exists():
+            for project_name, project_node in list(self.project_tree_items.items()):
                 try:
-                    with os.scandir(day_path) as entries:
-                        for entry in entries:
-                            try:
-                                if entry.is_file() and not entry.name.endswith('.log'):
-                                    files.append(str(Path(entry.path)))
-                            except OSError:
-                                continue
-                except OSError:
-                    self.logger.exception('load today files error')
-            files.sort()
-            with self.cache_lock:
-                current_generation = getattr(self, '_file_scan_generation', generation)
-                if generation is not None and generation != current_generation:
-                    return None
-                cache = {d: list(f) for d, f in self.original_cache.items()}
-                if files:
-                    cache[date_str] = files
+                    project_open = bool(self.file_tree.item(project_node, 'open'))
+                except Exception:
+                    continue
+                if project_open:
+                    self.expanded_projects.add(project_name)
                 else:
-                    cache.pop(date_str, None)
-                self.original_cache = cache
-            self._rebuild_index(cache)
-            self.root.after(0, self._update_file_tree_today, date_str, files)
-            return None
-        except Exception:
-            self.logger.exception('load today files worker failed')
-            return None
-    def _update_file_tree_today(self, date_str, files):
-        try:
-            for node in list(self.file_tree.get_children()):
-                text = self.file_tree.item(node)['text']
-                if text == f"📅 {date_str}":
+                    self.expanded_projects.discard(project_name)
+                for date_node in self.file_tree.get_children(project_node):
                     try:
-                        self.file_tree.delete(node)
+                        date_item = self.file_tree.item(date_node)
                     except Exception:
-                        pass
-            if files:
-                node = self.file_tree.insert('', 0, text=f"📅 {date_str}", open=True)
-                for file_path in sorted(files):
-                    name = self._truncate_filename(os.path.basename(file_path))
-                    self.file_tree.insert(node, END, text=name, values=[file_path])
-            try:
-                if self.search_entry.get().strip():
-                    self._filter_file_list()
-            except Exception:
-                pass
-            return None
+                        continue
+                    if 'date' not in (date_item.get('tags') or ()):
+                        continue
+                    key = (project_name, date_item.get('text', ''))
+                    if self.file_tree.item(date_node, 'open'):
+                        self.expanded_dates.add(key)
+                    else:
+                        self.expanded_dates.discard(key)
         except Exception:
-            self.logger.exception('update today tree error')
-            return None
-    def _update_file_tree(self, cache):
+            self.logger.exception('capture tree open state failed')
+        return None
+
+    def _render_file_tree(self, cache, message=None):
         try:
+            self._capture_tree_open_state()
             children = self.file_tree.get_children()
             if children:
                 self.file_tree.delete(*children)
-            for date_str in sorted(cache.keys(), reverse=True):
-                files = cache[date_str]
-                if files:
-                    node = self.file_tree.insert('', END, text=f"📅 {date_str}", open=True)
+            self.project_tree_items = {}
+            if message:
+                self.file_tree.insert('', END, text=message, tags=('message',))
+                return None
+            filename_width = self._filename_available_width()
+            for project_name in sorted(cache.keys(), key=lambda name: name.casefold()):
+                dates = cache.get(project_name) or {}
+                project_tags = ('project', 'active_project') if project_name == self.current_project else ('project',)
+                project_open = project_name in self.expanded_projects
+                project_node = self.file_tree.insert('', END, text=f"{PROJECT_PREFIX}{project_name}", open=project_open, tags=project_tags)
+                self.project_tree_items[project_name] = project_node
+                for date_str in sorted(dates.keys(), reverse=True):
+                    files = dates[date_str]
+                    if not files:
+                        continue
+                    date_open = (project_name, date_str) in self.expanded_dates
+                    date_node = self.file_tree.insert(project_node, END, text=date_str, open=date_open, tags=('date',))
                     for file_path in sorted(files):
-                        name = self._truncate_filename(os.path.basename(file_path))
-                        self.file_tree.insert(node, END, text=name, values=[file_path])
+                        name = self._truncate_filename(os.path.basename(file_path), filename_width)
+                        self.file_tree.insert(date_node, END, text=name, values=[file_path], tags=('file',))
+            return None
+        except Exception:
+            self.logger.exception('render file tree failed')
+            return None
+
+    def _update_file_tree(self, cache):
+        try:
+            if self.current_project and self.current_project not in cache:
+                self.current_project = None
+                self.current_project_dir = None
+                self._update_project_paths(None)
+                self._refresh_upload_button_state()
             try:
                 if self.search_entry.get().strip():
                     self._filter_file_list()
+                    return None
             except Exception:
                 pass
+            self._render_file_tree(cache)
             return None
         except Exception:
             self.logger.exception('update tree error')
             return None
+
     def _on_search_input(self, event):
         try:
+            keyword = self.search_entry.get().strip().lower()
+            if keyword == self._search_scheduled_keyword:
+                return None
             if self.search_delay is not None:
                 try:
                     self.root.after_cancel(self.search_delay)
                 except Exception:
                     pass
             self.search_delay = self.root.after(60, self._filter_file_list)
+            self._search_scheduled_keyword = keyword
         except Exception:
             self.logger.exception('search schedule failed')
+
     def _filter_file_list(self):
-        self.search_delay = None
+        if self.search_delay is not None:
+            try:
+                self.root.after_cancel(self.search_delay)
+            except Exception:
+                pass
+            self.search_delay = None
         keyword = self.search_entry.get().strip().lower()
+        self._search_scheduled_keyword = keyword
         if not keyword:
             with self.cache_lock:
-                cache_snapshot = {date_str: list(files) for date_str, files in self.original_cache.items()}
+                cache_snapshot = self.original_cache
             if not cache_snapshot:
                 self._refresh_file_list()
                 return None
-            self._update_file_tree(cache_snapshot)
+            self._render_file_tree(cache_snapshot)
             return None
         result = {}
         with self.index_lock:
-            index_copy = list(self.search_index)
-        for entry in index_copy:
+            index_entries = self.search_index
+        for entry in index_entries:
             if keyword in entry['name']:
-                result.setdefault(entry['date'], []).append(entry['path'])
-        existing_dates = {}
-        for node in self.file_tree.get_children():
-            item = self.file_tree.item(node)
-            text = item['text']
-            if text.startswith('📅 '):
-                existing_dates[text.replace('📅 ', '')] = node
-        wanted_dates = set(result.keys())
-        for d in list(existing_dates.keys()):
-            if d not in wanted_dates:
-                try:
-                    self.file_tree.delete(existing_dates[d])
-                except Exception:
-                    pass
-                existing_dates.pop(d, None)
-        for node in list(self.file_tree.get_children()):
-            text = self.file_tree.item(node)['text']
-            if text == 'No matching files found!':
-                try:
-                    self.file_tree.delete(node)
-                except Exception:
-                    pass
+                result.setdefault(entry['project'], {}).setdefault(entry['date'], []).append(entry['path'])
         if not result:
-            if not self.file_tree.get_children():
-                self.file_tree.insert('', END, text='No matching files found!')
+            self._render_file_tree({}, message='No matching files found!')
             return None
-        for date_str in sorted(result.keys(), reverse=True):
-            files = sorted(result[date_str])
-            if date_str in existing_dates:
-                node = existing_dates[date_str]
-                children = self.file_tree.get_children(node)
-                if children:
-                    self.file_tree.delete(*children)
-            else:
-                node = self.file_tree.insert('', END, text=f"📅 {date_str}", open=True)
-            for file_path in files:
-                display_name = self._truncate_filename(os.path.basename(file_path))
-                self.file_tree.insert(node, END, text=display_name, values=[file_path])
-    def _get_full_path_from_tree(self, item_id):
-        try:
-            item = self.file_tree.item(item_id)
-            values = item.get('values', [])
-            if values and len(values) > 0 and values[0]:
-                file_path = values[0]
-                if os.path.isfile(file_path):
-                    return file_path
-            parent = self.file_tree.parent(item_id)
-            if parent and self.file_tree.item(parent)['text'].startswith('📅'):
-                date_text = self.file_tree.item(parent)['text'].replace('📅 ', '')
-                filename = item['text']
-                if '...' in filename:
-                    return None
-                year, month, day = date_text.split('-')
-                file_path = self.current_dir / year / month / day / filename
-                if file_path.is_file():
-                    return str(file_path)
-        except Exception:
-            self.logger.exception('_get_full_path_from_tree failed')
-            return None
+        self._render_file_tree(result)
+        return None
+
     def _get_tree_item_path(self, item_id, item=None):
         try:
             if item is None:
                 item = self.file_tree.item(item_id)
-            text = item.get('text', '')
-            if text.startswith('📅') or text == 'No matching files found!':
+            tags = item.get('tags') or ()
+            if 'file' not in tags:
                 return None
             values = item.get('values', [])
             if values and values[0]:
                 return values[0]
-            return self._get_full_path_from_tree(item_id)
+            return None
         except Exception:
             return None
+
     def _on_delete_file(self, event):
         if self.is_working:
             return None
@@ -1142,7 +1575,7 @@ class QuanLog:
         for item_id in selection:
             try:
                 item = self.file_tree.item(item_id)
-                if item['text'].startswith('📅') or item['text'] == 'No matching files found!':
+                if 'file' not in (item.get('tags') or ()):
                     continue
                 file_path = self._get_tree_item_path(item_id, item)
                 if not file_path:
@@ -1152,7 +1585,7 @@ class QuanLog:
                 except Exception:
                     pass
                 try:
-                    self.thread_pool.submit(self._background_delete_worker, item_id, item, file_path)
+                    self.thread_pool.submit(self._background_delete_worker, item_id, file_path)
                 except Exception:
                     self.logger.exception('delete submit error')
                     try:
@@ -1163,13 +1596,9 @@ class QuanLog:
                 self.logger.exception('delete selection error')
                 continue
         return None
-    def _background_delete_worker(self, tree_item, item, file_path=None):
+
+    def _background_delete_worker(self, tree_item, file_path):
         try:
-            values = item.get('values', [])
-            if not file_path and values and len(values) > 0 and values[0]:
-                file_path = values[0]
-            elif not file_path:
-                file_path = self._get_full_path_from_tree(tree_item)
             if not file_path or not os.path.exists(file_path):
                 self.root.after(0, lambda: self._finalize_delete(tree_item, False))
                 return None
@@ -1181,9 +1610,8 @@ class QuanLog:
                 self.root.after(0, self._clear_preview)
             except Exception:
                 pass
-            max_retry = 5
             success = False
-            for attempt in range(max_retry):
+            for _ in range(5):
                 try:
                     os.chmod(file_path, stat.S_IWUSR | stat.S_IRUSR)
                     os.remove(file_path)
@@ -1193,25 +1621,28 @@ class QuanLog:
                     time.sleep(0.1)
                     continue
             if success:
-                self.write_log('delete', filename=os.path.basename(file_path))
+                self.write_log('delete', project_dir=self._project_dir_for_path(file_path), filename=os.path.basename(file_path))
             self.root.after(0, lambda: self._finalize_delete(tree_item, success, file_path))
         except Exception:
             self.root.after(0, lambda: self._finalize_delete(tree_item, False, file_path))
             return None
+
     def _finalize_delete(self, tree_item, success, file_path=None):
         try:
             if success:
                 if file_path:
-                    removed_date = None
                     with self.cache_lock:
-                        for date_str, files in self.original_cache.items():
-                            if file_path in files:
-                                files.remove(file_path)
-                                if not files:
-                                    removed_date = date_str
+                        removed = False
+                        for dates in self.original_cache.values():
+                            for date_str, files in list(dates.items()):
+                                if file_path in files:
+                                    files.remove(file_path)
+                                    if not files:
+                                        dates.pop(date_str, None)
+                                    removed = True
+                                    break
+                            if removed:
                                 break
-                        if removed_date is not None:
-                            self.original_cache.pop(removed_date, None)
                     with self.index_lock:
                         self.search_index = [i for i in self.search_index if i.get('path') != file_path]
                 try:
@@ -1232,6 +1663,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('finalize delete failed')
             return None
+
     def _safe_refresh_after_delete(self):
         try:
             keyword = self.search_entry.get().strip().lower()
@@ -1241,17 +1673,24 @@ class QuanLog:
         except Exception:
             self._refresh_file_list()
             return None
+
     def _remove_empty_date_nodes(self):
         try:
-            for node in list(self.file_tree.get_children()):
-                item_text = self.file_tree.item(node)['text']
-                if item_text.startswith('📅'):
-                    if self.file_tree.get_children(node):
+            for project_node in list(self.file_tree.get_children()):
+                project_item = self.file_tree.item(project_node)
+                if 'project' not in (project_item.get('tags') or ()):
+                    continue
+                for date_node in list(self.file_tree.get_children(project_node)):
+                    date_item = self.file_tree.item(date_node)
+                    if 'date' not in (date_item.get('tags') or ()):
                         continue
-                    self.file_tree.delete(node)
+                    if self.file_tree.get_children(date_node):
+                        continue
+                    self.file_tree.delete(date_node)
         except Exception:
             self.logger.exception('_remove_empty_date_nodes failed')
             return None
+
     def _clear_media_display(self):
         label = getattr(self, 'preview_media_label', None)
         if label:
@@ -1261,6 +1700,7 @@ class QuanLog:
             except Exception:
                 pass
         return None
+
     def _clear_preview(self):
         try:
             self._stop_video()
@@ -1277,20 +1717,24 @@ class QuanLog:
         except Exception:
             self.logger.exception('clear preview failed')
             return None
+
+    def _set_clipboard_text(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+
     def _set_clipboard_files(self, paths):
         paths = [os.fspath(path) for path in paths]
         if sys.platform != 'win32':
             try:
-                combined = '\n'.join(paths)
-                self.root.clipboard_clear()
-                self.root.clipboard_append(combined)
-                self.root.update()
+                self._set_clipboard_text('\n'.join(paths))
                 return True
             except Exception:
                 self.logger.exception('set_clipboard_files failed')
                 return False
         try:
             from ctypes import wintypes
+
             class DROPFILES(ctypes.Structure):
                 _fields_ = [
                     ('pFiles', wintypes.DWORD),
@@ -1360,6 +1804,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('set_clipboard_files failed')
             return False
+
     def _copy_selected_to_clipboard(self, event=None):
         try:
             focused = self.root.focus_get()
@@ -1367,9 +1812,7 @@ class QuanLog:
                 try:
                     selection = focused.selection_get()
                     if selection:
-                        self.root.clipboard_clear()
-                        self.root.clipboard_append(selection)
-                        self.root.update()
+                        self._set_clipboard_text(selection)
                         self.write_log('copy', filename='text_selection')
                         self.log_queue.put('Copy: copied text selection')
                         return 'break'
@@ -1388,19 +1831,17 @@ class QuanLog:
             if not paths:
                 self.log_queue.put('Copy: no valid file selected')
                 return 'break'
-            elif sys.platform == 'win32':
+            project_dir = self._project_dir_for_path(paths[0])
+            if sys.platform == 'win32':
                 success = self._set_clipboard_files(paths)
                 if success:
-                    self.write_log('copy', filename=os.path.basename(paths[0]))
+                    self.write_log('copy', project_dir=project_dir, filename=os.path.basename(paths[0]))
                     self.log_queue.put(f"Copy: copied {len(paths)} file(s) to clipboard")
                     return 'break'
                 self.log_queue.put('Windows file list copy failed: falling back to text')
             try:
-                combined = '\n'.join(paths)
-                self.root.clipboard_clear()
-                self.root.clipboard_append(combined)
-                self.root.update()
-                self.write_log('copy', filename=os.path.basename(paths[0]))
+                self._set_clipboard_text('\n'.join(paths))
+                self.write_log('copy', project_dir=project_dir, filename=os.path.basename(paths[0]))
                 self.log_queue.put(f"Copy: copied {len(paths)} file path(s) as text (non-Windows)")
             except Exception:
                 self.logger.exception('copy fallback exception')
@@ -1409,14 +1850,24 @@ class QuanLog:
         except Exception:
             self.logger.exception('copy exception')
             return 'break'
+
     def _on_file_click(self, event):
         selection = self.file_tree.selection()
         if not selection:
             return None
-        file_path = self._get_tree_item_path(selection[0])
+        item_id = selection[0]
+        item = self.file_tree.item(item_id)
+        if 'project' in (item.get('tags') or ()):
+            project_name = self._project_name_from_item(item_id, item)
+            if project_name:
+                self._select_project(project_name)
+            return None
+        file_path = self._get_tree_item_path(item_id, item)
         if file_path:
             self._preview_file(file_path)
             return None
+        return None
+
     def _on_file_double_click(self, event):
         selection = self.file_tree.selection()
         if not selection:
@@ -1426,16 +1877,14 @@ class QuanLog:
             return None
         ext = os.path.splitext(file_path)[-1].lower()
         try:
-            if ext in FILE_TYPES['video']:
-                self._preview_file(file_path)
-                return None
-            elif ext in FILE_TYPES['direct_open']:
+            if ext in FILE_TYPES['video'] or ext in FILE_TYPES['direct_open'] or ext in FILE_TYPES['image'] or ext == '.txt':
                 self.thread_pool.submit(self._open_with_default_app, file_path)
                 return None
             self._preview_file(file_path)
         except Exception:
             self.logger.exception('double click error')
             return None
+
     def _open_with_default_app(self, file_path):
         try:
             if os.path.exists(file_path):
@@ -1452,6 +1901,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('open file error')
             return None
+
     def _start_preview_consumer(self):
         def consume():
             while self.preview_thread_running:
@@ -1470,10 +1920,14 @@ class QuanLog:
         except Exception:
             self.logger.exception('start_preview_consumer crashed')
             return None
+
     def _execute_preview(self, file_path, preview_type):
         try:
             if preview_type == 'text':
                 self._load_text_preview(file_path)
+                return None
+            elif preview_type == 'markdown':
+                self._load_markdown_preview(file_path)
                 return None
             elif preview_type == 'image':
                 self._load_image_preview(file_path)
@@ -1484,6 +1938,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('execute preview error')
             return None
+
     def _enqueue_preview(self, file_path, preview_type):
         try:
             while True:
@@ -1496,6 +1951,30 @@ class QuanLog:
         except Exception:
             self.logger.exception('enqueue preview failed')
             return None
+
+    def _watch_preview_file(self):
+        try:
+            with self.preview_lock:
+                file_path = self.current_previewed_file
+                known_mtime = self.current_previewed_mtime
+            if file_path and known_mtime is not None:
+                try:
+                    current_mtime = os.path.getmtime(file_path)
+                except OSError:
+                    current_mtime = None
+                if current_mtime is not None and current_mtime != known_mtime and not self.is_working:
+                    if os.path.isfile(file_path):
+                        self._preview_file(file_path)
+        except Exception:
+            self.logger.exception('watch preview file failed')
+        finally:
+            if self.preview_thread_running and not self.stop_event.is_set():
+                try:
+                    self._preview_watch_after_id = self.root.after(PREVIEW_REFRESH_INTERVAL_MS, self._watch_preview_file)
+                except Exception:
+                    pass
+        return None
+
     def _preview_file(self, file_path):
         try:
             if not os.path.isfile(file_path):
@@ -1518,7 +1997,10 @@ class QuanLog:
                 self._prepare_video_preview()
                 self._play_video(file_path)
                 return None
-            if ext in FILE_TYPES['text']:
+            if ext in MARKDOWN_TYPES and HAS_MARKDOWN:
+                self._switch_preview_type('text', file_path)
+                preview_type = 'markdown'
+            elif ext in FILE_TYPES['text']:
                 self._switch_preview_type('text', file_path)
                 preview_type = 'text'
             elif ext in FILE_TYPES['image']:
@@ -1534,6 +2016,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('preview error')
             return None
+
     def _switch_preview_type(self, preview_type, file_path=None):
         try:
             self._clear_media_display()
@@ -1552,9 +2035,7 @@ class QuanLog:
                 if is_text_preview:
                     self.preview_text.insert('1.0', 'Loading...')
                 else:
-                    size_kb, modified = self._get_file_metadata(file_path)
-                    file_info = f"File:\n{os.path.basename(file_path)}\n\nPath:\n{file_path}\n\nSize:\n{size_kb} KB\n\nModified:\n{modified}\n\nNote:\nCannot preview, double-click to open.\n"
-                    self.preview_text.insert('1.0', file_info)
+                    self.preview_text.insert('1.0', self._format_file_info(file_path))
                 self.preview_text.config(state=DISABLED)
             with self.preview_lock:
                 self.current_previewed_file = None
@@ -1571,13 +2052,13 @@ class QuanLog:
         except Exception:
             self.logger.exception('switch preview type failed')
             return None
+
     def _init_mixed_fonts(self):
         self.en_font_14 = None
         self.cn_font_14 = None
         self.en_font_15 = None
         self.cn_font_15 = None
         self.en_font_10 = None
-        self.cn_font_10 = None
         self.label_font_10_bold = None
         self.default_ui_font = None
         try:
@@ -1594,7 +2075,6 @@ class QuanLog:
             self.en_font_15 = tkfont.Font(family=en_family, size=15)
             self.cn_font_15 = tkfont.Font(family=cn_family, size=15)
             self.en_font_10 = tkfont.Font(family=en_family, size=10)
-            self.cn_font_10 = tkfont.Font(family=cn_family, size=10)
             self.label_font_10_bold = tkfont.Font(family=en_family, size=10, weight='bold')
             self.default_ui_font = tkfont.Font(font='TkDefaultFont')
         except Exception:
@@ -1605,7 +2085,6 @@ class QuanLog:
                 self.en_font_15 = default_font
                 self.cn_font_15 = default_font
                 self.en_font_10 = default_font
-                self.cn_font_10 = default_font
                 self.label_font_10_bold = default_font
                 self.default_ui_font = tkfont.nametofont('TkDefaultFont')
             except Exception:
@@ -1623,6 +2102,7 @@ class QuanLog:
         except Exception:
             self.mixed_font_apply = {}
             return None
+
     def _setup_mixed_fonts_for_widgets(self):
         try:
             if hasattr(self, 'text_input'):
@@ -1632,11 +2112,11 @@ class QuanLog:
             if hasattr(self, 'log_text'):
                 self._attach_mixed_font(self.log_text, en_font=self.en_font_14, cn_font=self.cn_font_14)
             if hasattr(self, 'search_entry'):
-                self._attach_mixed_font_to_entry(self.search_entry, en_font=self.en_font_10, cn_font=self.cn_font_10)
-                return None
+                self._attach_mixed_font_to_entry(self.search_entry, en_font=self.en_font_10)
         except Exception:
             self.logger.exception('setup mixed fonts failed')
             return None
+
     def _attach_mixed_font(self, text_widget, en_font, cn_font):
         try:
             text_widget.tag_configure('en', font=en_font)
@@ -1645,6 +2125,7 @@ class QuanLog:
             pass
         try:
             pending = {'id': None}
+
             def apply_tags():
                 if not self._ui_ready:
                     return None
@@ -1668,12 +2149,14 @@ class QuanLog:
                         text_widget.tag_add('en', start, end)
                         base_line = int(start.split('.')[0])
                         base_col = int(start.split('.')[1])
+                        line_starts = [0] + [index + 1 for index, char in enumerate(content) if char == '\n']
+
                         def to_index(offset):
-                            before = content[:offset]
-                            nl = before.count('\n')
-                            return f"{base_line}.{base_col + offset}" if nl == 0 else f"{base_line + nl}.{offset - before.rfind(chr(10)) - 1}"
-                        for m in re.finditer('[\\u4e00-\\u9fff]+', content):
-                            text_widget.tag_add('cn', to_index(m.start()), to_index(m.end()))
+                            line_index = bisect_right(line_starts, offset) - 1
+                            column = base_col + offset if line_index == 0 else offset - line_starts[line_index]
+                            return f"{base_line + line_index}.{column}"
+                        for match in CJK_PATTERN.finditer(content):
+                            text_widget.tag_add('cn', to_index(match.start()), to_index(match.end()))
                 except Exception:
                     pass
                 finally:
@@ -1682,6 +2165,7 @@ class QuanLog:
                             text_widget.config(state=state)
                         except Exception:
                             pass
+
             def schedule_apply(event=None):
                 if not self._ui_ready:
                     return None
@@ -1690,27 +2174,27 @@ class QuanLog:
                         text_widget.after_cancel(pending['id'])
                     except Exception:
                         pass
+
                 def run():
                     pending['id'] = None
                     apply_tags()
                 pending['id'] = text_widget.after(120, run)
-            try:
-                self.mixed_font_apply[text_widget] = apply_tags
-            except Exception:
-                self.mixed_font_apply[text_widget] = apply_tags
+            self.mixed_font_apply[text_widget] = apply_tags
             text_widget.bind('<<Modified>>', schedule_apply, add='+')
             text_widget.bind('<Configure>', schedule_apply, add='+')
             text_widget.bind('<MouseWheel>', schedule_apply, add='+')
         except Exception:
             self.logger.exception('_attach_mixed_font failed')
             return None
-    def _attach_mixed_font_to_entry(self, entry_widget, en_font, cn_font):
+
+    def _attach_mixed_font_to_entry(self, entry_widget, en_font):
         try:
             if en_font is not None:
                 entry_widget.configure(font=en_font)
         except Exception:
             pass
         return None
+
     def _show_text_preview(self, content):
         state = None
         changed_state = False
@@ -1741,13 +2225,14 @@ class QuanLog:
                     self.preview_text.config(state=state)
                 except Exception:
                     pass
+
     def _detect_encoding(self, file_path, sample_bytes=8192):
         try:
             with open(file_path, 'rb') as file:
                 raw = file.read(sample_bytes)
             if not raw:
                 return 'utf-8'
-            elif HAS_CHARSET_NORMALIZER:
+            if HAS_CHARSET_NORMALIZER:
                 try:
                     result = charset_from_bytes(raw)
                     if result:
@@ -1762,22 +2247,21 @@ class QuanLog:
                     if detected and detected.get('encoding'):
                         return detected['encoding']
                 except Exception:
-                    return 'utf-8'
-                return 'utf-8'
+                    pass
             return 'utf-8'
         except Exception:
             self.logger.exception('detect encoding failed')
             return 'utf-8'
+
     @staticmethod
     def _format_daily_text_preview(file_path, content):
         try:
-            if not re.fullmatch(r'\d{8}\.txt', os.path.basename(file_path)):
+            if not DAILY_TEXT_FILENAME_PATTERN.fullmatch(os.path.basename(file_path)):
                 return content
-            timestamp_pattern = re.compile(r'(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?=\r?\n|\Z)')
             matches = []
-            for match in timestamp_pattern.finditer(content):
+            for match in DAILY_TEXT_TIMESTAMP_PATTERN.finditer(content):
                 start = match.start()
-                if start == 0 or content[:start].endswith('\n\n') or content[:start].endswith('\r\n\r\n'):
+                if start == 0 or content[max(0, start - 2):start] == '\n\n' or content[max(0, start - 4):start] == '\r\n\r\n':
                     matches.append(match)
             if len(matches) < 2:
                 return content
@@ -1791,7 +2275,44 @@ class QuanLog:
             return ''.join(reversed(entries))
         except Exception:
             return content
+
+    def _read_preview_text_content(self, file_path):
+        file_size = self._get_file_size(file_path)
+        if file_size > MAX_PREVIEW_SIZE_BYTES:
+            return f"File is too large to preview ({round(file_size / (1024 * 1024), 2)} MB). Maximum preview size is {MAX_PREVIEW_SIZE_MB} MB."
+        detected = self._detect_encoding(file_path)
+        encodings = []
+        seen = set()
+        for enc in [detected] + list(ENCODINGS):
+            if not enc:
+                continue
+            key = enc.lower().replace('_', '-')
+            if key in seen:
+                continue
+            seen.add(key)
+            encodings.append(enc)
+        content = None
+        for enc in encodings:
+            try:
+                with open(file_path, 'r', encoding=enc) as file:
+                    content = file.read()
+                break
+            except (UnicodeDecodeError, LookupError):
+                continue
+        if content is None:
+            with open(file_path, 'r', encoding='utf-8', errors='replace') as file:
+                content = file.read()
+        if content.startswith('\ufeff'):
+            content = content[1:]
+        return self._format_daily_text_preview(file_path, content)
+
     def _load_text_preview(self, file_path):
+        self._load_text_like_preview(file_path, self._update_text_preview, 'load text preview error')
+
+    def _load_markdown_preview(self, file_path):
+        self._load_text_like_preview(file_path, self._update_markdown_preview, 'load markdown preview error')
+
+    def _load_text_like_preview(self, file_path, update_callback, error_message):
         try:
             if not os.path.isfile(file_path):
                 return None
@@ -1801,45 +2322,24 @@ class QuanLog:
                     self.current_previewed_mtime = os.path.getmtime(file_path)
                 except Exception:
                     self.current_previewed_mtime = None
-            file_size = self._get_file_size(file_path)
-            if file_size > MAX_PREVIEW_SIZE_BYTES:
-                content = f"File is too large to preview ({round(file_size / (1024 * 1024), 2)} MB). Maximum preview size is {MAX_PREVIEW_SIZE_MB} MB."
-            else:
-                detected = self._detect_encoding(file_path)
-                encodings = []
-                seen = set()
-                for enc in [detected] + list(ENCODINGS):
-                    if not enc:
-                        continue
-                    key = enc.lower().replace('_', '-')
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    encodings.append(enc)
-                content = None
-                for enc in encodings:
-                    try:
-                        with open(file_path, 'r', encoding=enc) as file:
-                            content = file.read()
-                        break
-                    except (UnicodeDecodeError, LookupError):
-                        continue
-                if content is None:
-                    with open(file_path, 'r', encoding='utf-8', errors='replace') as file:
-                        content = file.read()
-                if content.startswith('\ufeff'):
-                    content = content[1:]
-                content = self._format_daily_text_preview(file_path, content)
-            self.root.after(0, self._update_text_preview, content, file_path)
+            content = self._read_preview_text_content(file_path)
+            self.root.after(0, update_callback, content, file_path)
             return None
         except Exception:
-            self.logger.exception('load text preview error')
+            self.logger.exception(error_message)
             try:
                 self.root.after(0, self._update_text_preview, f"Failed to load text: {os.path.basename(file_path)}", file_path)
             except Exception:
                 pass
             return None
+
     def _update_text_preview(self, content, file_path):
+        self._update_text_like_preview(content, file_path, self._show_text_preview, '_update_text_preview failed')
+
+    def _update_markdown_preview(self, content, file_path):
+        self._update_text_like_preview(content, file_path, self._show_markdown_preview, '_update_markdown_preview failed')
+
+    def _update_text_like_preview(self, content, file_path, render_callback, error_message):
         try:
             with self.preview_lock:
                 current = self.current_previewed_file
@@ -1851,38 +2351,540 @@ class QuanLog:
                     self.text_view.tkraise()
                 except Exception:
                     pass
-                self._show_text_preview(content)
-                with self.preview_lock:
-                    if self.current_previewed_file != file_path:
-                        return None
-                    try:
-                        self.current_previewed_mtime = os.path.getmtime(file_path)
-                    except Exception:
-                        self.current_previewed_mtime = None
+                render_callback(content)
                 return None
             return None
         except Exception:
-            self.logger.exception('_update_text_preview failed')
+            self.logger.exception(error_message)
             return None
+
+    def _md_ensure_styles(self):
+        if getattr(self, '_markdown_styles_ready', False):
+            return None
+        try:
+            families = set(tkfont.families(self.root))
+        except Exception:
+            families = set()
+        if sys.platform == 'win32':
+            body_candidates = ('Microsoft YaHei UI', 'Microsoft YaHei', 'SimSun', 'Segoe UI')
+            code_candidates = ('Consolas', 'Courier New')
+        elif sys.platform == 'darwin':
+            body_candidates = ('PingFang SC', 'Helvetica Neue')
+            code_candidates = ('Menlo', 'Monaco')
+        else:
+            body_candidates = ('Noto Sans CJK SC', 'DejaVu Sans', 'Arial')
+            code_candidates = ('DejaVu Sans Mono', 'Liberation Mono')
+        self._md_body_family = next((family for family in body_candidates if family in families), body_candidates[0])
+        self._md_code_family = next((family for family in code_candidates if family in families), code_candidates[0])
+        self._md_body_size = 13
+        self._md_code_size = 11
+        self._md_heading_sizes = {1: 24, 2: 20, 3: 17, 4: 15, 5: 14, 6: 13}
+        self._md_body_font = tkfont.Font(family=self._md_body_family, size=self._md_body_size)
+        self._md_body_bold_font = tkfont.Font(family=self._md_body_family, size=self._md_body_size, weight='bold')
+        self._md_font_cache = {}
+        self._md_fonts = []
+        self._md_block_tag_cache = {}
+        self._md_tag_counter = 0
+        self._md_link_tags = {}
+        self._md_list_stack = []
+        self._md_quote_depth = 0
+        self._md_list_step = max(1, ui_px(22))
+        self._md_quote_step = max(1, ui_px(16))
+        self._md_quote_bg = '#f4f5f7'
+        self._md_code_bg = '#f6f8fa'
+        self._md_inline_code_bg = '#eef1f4'
+        self._md_marker_fg = '#57606a'
+        self._md_link_fg = '#0b57d0'
+        self._md_hr_fg = '#c9ced6'
+        self._md_inline_code_tag = 'md_inline_code_bg'
+        self.preview_text.tag_configure(self._md_inline_code_tag, background=self._md_inline_code_bg)
+        self._md_marker_tag = 'md_marker'
+        self.preview_text.tag_configure(self._md_marker_tag, foreground=self._md_marker_fg)
+        self._md_strike_tag = 'md_strike'
+        self.preview_text.tag_configure(self._md_strike_tag, overstrike=1)
+        self._md_hr_tag = 'md_hr'
+        self.preview_text.tag_configure(self._md_hr_tag, foreground=self._md_hr_fg)
+        try:
+            self._md_parser = MarkdownIt('commonmark').enable(['table', 'strikethrough'])
+        except Exception:
+            self._md_parser = MarkdownIt('commonmark')
+        self._md_raise_semantic_tags()
+        self._markdown_styles_ready = True
+        return None
+
+    def _md_raise_semantic_tags(self):
+        tags = [
+            getattr(self, '_md_inline_code_tag', None),
+            getattr(self, '_md_marker_tag', None),
+            getattr(self, '_md_strike_tag', None),
+            getattr(self, '_md_hr_tag', None),
+        ]
+        tags.extend(list(getattr(self, '_md_link_tags', {}).values()))
+        for tag in tags:
+            if tag:
+                try:
+                    self.preview_text.tag_raise(tag)
+                except Exception:
+                    pass
+        return None
+
+    def _md_font_tag(self, size, bold=False, italic=False, code=False):
+        self._md_ensure_styles()
+        family = self._md_code_family if code else self._md_body_family
+        key = (family, int(size), bool(bold), bool(italic))
+        tag = self._md_font_cache.get(key)
+        if tag:
+            return tag
+        self._md_tag_counter += 1
+        tag = f'md_font_{self._md_tag_counter}'
+        font = tkfont.Font(family=family, size=int(size), weight='bold' if bold else 'normal', slant='italic' if italic else 'roman')
+        self._md_fonts.append(font)
+        self.preview_text.tag_configure(tag, font=font)
+        try:
+            self.preview_text.tag_raise(tag)
+        except Exception:
+            pass
+        self._md_font_cache[key] = tag
+        return tag
+
+    def _md_block_tag(self, lmargin1, lmargin2, background=None, tabs=None):
+        self._md_ensure_styles()
+        tab_key = tuple(tabs) if tabs else None
+        key = (int(lmargin1), int(lmargin2), background, tab_key)
+        tag = self._md_block_tag_cache.get(key)
+        if tag:
+            return tag
+        self._md_tag_counter += 1
+        tag = f'md_block_{self._md_tag_counter}'
+        options = {'lmargin1': int(lmargin1), 'lmargin2': int(lmargin2)}
+        if background:
+            options['background'] = background
+        if tab_key:
+            options['tabs'] = tab_key
+        self.preview_text.tag_configure(tag, **options)
+        self._md_block_tag_cache[key] = tag
+        self._md_raise_semantic_tags()
+        return tag
+
+    def _md_prepare_block(self, background=None, tabs=None):
+        self._md_ensure_styles()
+        quote_px = self._md_quote_depth * self._md_quote_step
+        prefix = ''
+        marker_indent = quote_px
+        text_indent = quote_px
+        if self._md_list_stack:
+            context = self._md_list_stack[-1]
+            level = len(self._md_list_stack) - 1
+            marker_indent = quote_px + level * self._md_list_step
+            prefix_px = context.get('item_prefix_px', 0)
+            text_indent = marker_indent + prefix_px
+            if context.get('item_first'):
+                prefix = context.get('item_prefix') or ''
+                context['item_first'] = False
+        lmargin1 = marker_indent if prefix else text_indent
+        lmargin2 = text_indent
+        start = self.preview_text.index('end-1c')
+        if prefix:
+            self.preview_text.insert('end-1c', prefix, (self._md_font_tag(self._md_body_size), self._md_marker_tag))
+            try:
+                self.preview_text.tag_raise(self._md_marker_tag)
+            except Exception:
+                pass
+        if background is None and self._md_quote_depth > 0:
+            background = self._md_quote_bg
+        block_tag = self._md_block_tag(lmargin1, lmargin2, background, tabs)
+        return start, block_tag
+
+    def _md_end_block(self, start, block_tag):
+        end = self.preview_text.index('end-1c')
+        if start != end:
+            self.preview_text.tag_add(block_tag, start, end)
+        self.preview_text.insert('end-1c', '\n')
+        if not self._md_list_stack and self._md_quote_depth == 0:
+            self.preview_text.insert('end-1c', '\n')
+        return None
+
+    def _md_append_gap(self):
+        try:
+            if self.preview_text.index('end-1c') != '1.0':
+                self.preview_text.insert('end-1c', '\n')
+        except Exception:
+            pass
+        return None
+
+    def _md_insert_with_tags(self, text, font_tag, links, strike, extra=None):
+        if not text:
+            return None
+        start = self.preview_text.index('end-1c')
+        self.preview_text.insert('end-1c', text, (font_tag,))
+        end = self.preview_text.index('end-1c')
+        for tag in links or ():
+            if tag:
+                self.preview_text.tag_add(tag, start, end)
+        if strike:
+            self.preview_text.tag_add(self._md_strike_tag, start, end)
+        for tag in extra or ():
+            if tag:
+                self.preview_text.tag_add(tag, start, end)
+        return None
+
+    def _md_insert_text(self, text, heading_level, bold, italic, links, strike):
+        if not text:
+            return None
+        if heading_level:
+            size = self._md_heading_sizes.get(heading_level, self._md_body_size)
+            bold = True
+        else:
+            size = self._md_body_size
+        self._md_insert_with_tags(text, self._md_font_tag(size, bold=bold, italic=italic), links, strike)
+        return None
+
+    def _md_get_link_tag(self, href):
+        if not href:
+            return None
+        if href in self._md_link_tags:
+            return self._md_link_tags[href]
+        self._md_tag_counter += 1
+        tag = f'md_link_{self._md_tag_counter}'
+        self.preview_text.tag_configure(tag, foreground=self._md_link_fg, underline=1)
+        self._md_link_tags[href] = tag
+        try:
+            self.preview_text.tag_raise(tag)
+        except Exception:
+            pass
+
+        def open_link(event=None, url=href):
+            try:
+                if re.match(r'^(https?|mailto|ftp):', url, re.I):
+                    webbrowser.open(url)
+                elif url.lower().startswith('file:'):
+                    path = url[5:].lstrip('/').replace('/', os.sep)
+                    if os.path.isfile(path):
+                        self.thread_pool.submit(self._open_with_default_app, path)
+                elif not url.startswith('#'):
+                    base = os.path.dirname(self.current_previewed_file or '')
+                    path = os.path.normpath(os.path.join(base, url.split('#')[0]))
+                    if os.path.isfile(path):
+                        self.thread_pool.submit(self._open_with_default_app, path)
+            except Exception:
+                pass
+            return 'break'
+        self.preview_text.tag_bind(tag, '<Button-1>', open_link)
+        return tag
+
+    def _md_inline_plain_text(self, children):
+        parts = []
+        try:
+            for token in children or []:
+                token_type = token.type
+                if token_type in ('text', 'code_inline'):
+                    parts.append(token.content or '')
+                elif token_type in ('softbreak', 'hardbreak'):
+                    parts.append(' ')
+                elif token_type == 'image':
+                    parts.append(token.content or os.path.basename(token.attrGet('src') or ''))
+                elif getattr(token, 'children', None):
+                    parts.append(self._md_inline_plain_text(token.children))
+                elif token_type != 'html_inline' and getattr(token, 'content', ''):
+                    parts.append(token.content)
+        except Exception:
+            pass
+        return ''.join(parts)
+
+    def _md_insert_inline(self, children, heading_level=0, force_bold=False):
+        try:
+            if not children:
+                return None
+            strong = 0
+            em = 0
+            strike = 0
+            links = []
+            for token in children:
+                token_type = token.type
+                if token_type == 'text':
+                    self._md_insert_text(token.content, heading_level, strong > 0 or force_bold, em > 0, links, strike > 0)
+                elif token_type == 'code_inline':
+                    self._md_insert_with_tags(token.content, self._md_font_tag(self._md_code_size, code=True), links, strike > 0, (self._md_inline_code_tag,))
+                    try:
+                        self.preview_text.tag_raise(self._md_inline_code_tag)
+                    except Exception:
+                        pass
+                elif token_type in ('softbreak', 'hardbreak'):
+                    self.preview_text.insert('end-1c', '\n')
+                elif token_type == 'strong_open':
+                    strong += 1
+                elif token_type == 'strong_close':
+                    strong = max(0, strong - 1)
+                elif token_type == 'em_open':
+                    em += 1
+                elif token_type == 'em_close':
+                    em = max(0, em - 1)
+                elif token_type == 's_open':
+                    strike += 1
+                elif token_type == 's_close':
+                    strike = max(0, strike - 1)
+                elif token_type == 'link_open':
+                    links.append(self._md_get_link_tag(token.attrGet('href') or ''))
+                elif token_type == 'link_close':
+                    if links:
+                        links.pop()
+                elif token_type == 'image':
+                    src = token.attrGet('src') or ''
+                    alt = token.content or ''
+                    if not alt and token.children:
+                        alt = self._md_inline_plain_text(token.children)
+                    label = alt or os.path.basename(src) or 'image'
+                    self._md_insert_text(f'[图片: {label}]', heading_level, strong > 0 or force_bold, True, links, strike > 0)
+                elif token_type == 'html_inline':
+                    if (token.content or '').strip().lower() in ('<br>', '<br/>', '<br />'):
+                        self.preview_text.insert('end-1c', '\n')
+                elif getattr(token, 'children', None):
+                    self._md_insert_inline(token.children, heading_level, force_bold)
+                elif getattr(token, 'content', ''):
+                    self._md_insert_text(token.content, heading_level, strong > 0 or force_bold, em > 0, links, strike > 0)
+        except Exception:
+            self.logger.exception('render markdown inline failed')
+        return None
+
+    def _md_render_table(self, tokens, start_index):
+        i = start_index + 1
+        rows = []
+        current = None
+        header = False
+        while i < len(tokens):
+            token = tokens[i]
+            token_type = token.type
+            if token_type == 'table_close':
+                i += 1
+                break
+            if token_type == 'thead_open':
+                header = True
+                i += 1
+            elif token_type == 'thead_close':
+                header = False
+                i += 1
+            elif token_type == 'tr_open':
+                current = {'header': header, 'cells': []}
+                i += 1
+            elif token_type == 'tr_close':
+                if current is not None:
+                    rows.append(current)
+                current = None
+                i += 1
+            elif token_type in ('th_open', 'td_open'):
+                children = []
+                if i + 1 < len(tokens) and tokens[i + 1].type == 'inline':
+                    children = tokens[i + 1].children or []
+                    i += 3
+                else:
+                    i += 1
+                if current is not None:
+                    current['cells'].append(children)
+                continue
+            else:
+                i += 1
+        if rows:
+            column_count = max(len(row['cells']) for row in rows)
+            widths = [0] * column_count
+            for row in rows:
+                font = self._md_body_bold_font if row['header'] else self._md_body_font
+                for column, cell in enumerate(row['cells']):
+                    widths[column] = max(widths[column], font.measure(self._md_inline_plain_text(cell)))
+            padding = max(1, ui_px(10))
+            widths = [width + padding * 2 for width in widths]
+            stops = []
+            total = 0
+            for width in widths[:-1]:
+                total += width
+                stops.append(total)
+            start, block_tag = self._md_prepare_block(tabs=tuple(stops) if stops else None)
+            for row_index, row in enumerate(rows):
+                cells = row['cells']
+                for cell_index, cell in enumerate(cells):
+                    self._md_insert_inline(cell, 0, row['header'])
+                    if cell_index < len(cells) - 1:
+                        self.preview_text.insert('end-1c', '\t')
+                if row_index < len(rows) - 1:
+                    self.preview_text.insert('end-1c', '\n')
+            self._md_end_block(start, block_tag)
+        return i
+
+    def _md_render_tokens(self, tokens):
+        self._md_list_stack = []
+        self._md_quote_depth = 0
+        i = 0
+        total = len(tokens)
+        while i < total:
+            token = tokens[i]
+            token_type = token.type
+            if token_type == 'paragraph_open':
+                start, block_tag = self._md_prepare_block()
+                inline = tokens[i + 1] if i + 1 < total else None
+                if inline is not None and inline.type == 'inline':
+                    self._md_insert_inline(inline.children or [], 0)
+                self._md_end_block(start, block_tag)
+                i += 3
+            elif token_type == 'heading_open':
+                level = int(token.tag[1:]) if token.tag[1:].isdigit() else 1
+                start, block_tag = self._md_prepare_block()
+                inline = tokens[i + 1] if i + 1 < total else None
+                if inline is not None and inline.type == 'inline':
+                    self._md_insert_inline(inline.children or [], level)
+                self._md_end_block(start, block_tag)
+                i += 3
+            elif token_type == 'bullet_list_open':
+                self._md_list_stack.append({'kind': 'bullet', 'next': 0, 'item_prefix': None, 'item_prefix_px': 0, 'item_first': False})
+                i += 1
+            elif token_type == 'ordered_list_open':
+                start_number = token.attrGet('start') or 1
+                try:
+                    start_number = int(start_number)
+                except Exception:
+                    start_number = 1
+                self._md_list_stack.append({'kind': 'ordered', 'next': start_number - 1, 'item_prefix': None, 'item_prefix_px': 0, 'item_first': False})
+                i += 1
+            elif token_type == 'list_item_open':
+                if self._md_list_stack:
+                    context = self._md_list_stack[-1]
+                    context['next'] = context.get('next', 0) + 1
+                    if context.get('kind') == 'ordered':
+                        prefix = f"{context['next']}. "
+                    else:
+                        markers = ('•', '◦', '▪')
+                        prefix = markers[(len(self._md_list_stack) - 1) % len(markers)] + ' '
+                    context['item_prefix'] = prefix
+                    context['item_prefix_px'] = self._md_body_font.measure(prefix)
+                    context['item_first'] = True
+                i += 1
+            elif token_type == 'list_item_close':
+                i += 1
+            elif token_type in ('bullet_list_close', 'ordered_list_close'):
+                if self._md_list_stack:
+                    self._md_list_stack.pop()
+                if not self._md_list_stack and self._md_quote_depth == 0:
+                    self._md_append_gap()
+                i += 1
+            elif token_type == 'blockquote_open':
+                self._md_quote_depth += 1
+                i += 1
+            elif token_type == 'blockquote_close':
+                self._md_quote_depth = max(0, self._md_quote_depth - 1)
+                if self._md_quote_depth == 0 and not self._md_list_stack:
+                    self._md_append_gap()
+                i += 1
+            elif token_type in ('fence', 'code_block'):
+                start, block_tag = self._md_prepare_block(background=self._md_code_bg)
+                code = token.content or ''
+                if code.endswith('\n'):
+                    code = code[:-1]
+                if code:
+                    self.preview_text.insert('end-1c', code, (self._md_font_tag(self._md_code_size, code=True),))
+                self._md_end_block(start, block_tag)
+                i += 1
+            elif token_type == 'hr':
+                start, block_tag = self._md_prepare_block()
+                dash_count = 30
+                try:
+                    width = self.preview_text.winfo_width()
+                    if width > 1:
+                        margin = 0
+                        try:
+                            margin = max(
+                                int(float(self.preview_text.tag_cget(block_tag, 'lmargin1') or 0)),
+                                int(float(self.preview_text.tag_cget(block_tag, 'lmargin2') or 0)),
+                            )
+                        except Exception:
+                            margin = 0
+                        char_width = max(1, self._md_body_font.measure('─'))
+                        dash_count = max(4, int((width - margin - ui_px(16)) / char_width))
+                except Exception:
+                    dash_count = 30
+                self.preview_text.insert('end-1c', '─' * dash_count, (self._md_font_tag(self._md_body_size), self._md_hr_tag))
+                self._md_end_block(start, block_tag)
+                i += 1
+            elif token_type == 'table_open':
+                i = self._md_render_table(tokens, i)
+            elif token_type == 'html_block':
+                text = re.sub(r'<[^>]+>', '', token.content or '').strip()
+                if text:
+                    start, block_tag = self._md_prepare_block()
+                    self._md_insert_text(text, 0, False, False, [], False)
+                    self._md_end_block(start, block_tag)
+                i += 1
+            elif token_type == 'inline':
+                start, block_tag = self._md_prepare_block()
+                self._md_insert_inline(token.children or [], 0)
+                self._md_end_block(start, block_tag)
+                i += 1
+            else:
+                i += 1
+        return None
+
+    def _md_clear_transient_tags(self):
+        tags = set(self._md_block_tag_cache.values())
+        tags.update(self._md_link_tags.values())
+        for tag in tags:
+            try:
+                self.preview_text.tag_delete(tag)
+            except Exception:
+                pass
+        self._md_block_tag_cache.clear()
+        self._md_link_tags.clear()
+        return None
+
+    def _show_markdown_preview(self, content):
+        state = None
+        changed_state = False
+        try:
+            state = self.preview_text.cget('state')
+            if state == 'disabled':
+                self.preview_text.config(state='normal')
+                changed_state = True
+            self.preview_text.delete('1.0', 'end')
+            self._md_ensure_styles()
+            self._md_clear_transient_tags()
+            if not content:
+                self.preview_text.insert('1.0', 'Empty file', (self._md_font_tag(self._md_body_size),))
+            else:
+                try:
+                    tokens = self._md_parser.parse(content)
+                    self._md_render_tokens(tokens)
+                except Exception:
+                    self.logger.exception('markdown render failed')
+                    self.preview_text.delete('1.0', 'end')
+                    self.preview_text.insert('1.0', content, (self._md_font_tag(self._md_body_size),))
+            self.preview_text.see('1.0')
+            return None
+        except Exception:
+            self.logger.exception('show markdown preview error')
+            return None
+        finally:
+            if changed_state and state is not None:
+                try:
+                    self.preview_text.config(state=state)
+                except Exception:
+                    pass
+
     @staticmethod
     def _get_file_size(file_path):
         try:
             return os.path.getsize(file_path)
         except Exception:
             return 0
+
     @staticmethod
     def _get_file_metadata(file_path):
         size_kb = round(os.path.getsize(file_path) / 1024, 2)
         modified = datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%d %H:%M:%S')
         return size_kb, modified
+
+    def _format_file_info(self, file_path):
+        size_kb, modified = self._get_file_metadata(file_path)
+        return f"File: {os.path.basename(file_path)}\n\nPath:\n{file_path}\n\nSize: {size_kb} KB\n\nModified: {modified}\n"
+
     def _show_file_info(self, file_path):
         try:
-            size_kb, modified = self._get_file_metadata(file_path)
-            content = f"File: {os.path.basename(file_path)}\n"
-            content += f"Path: {file_path}\n"
-            content += f"Size: {size_kb} KB\n"
-            content += f"Modified: {modified}\n"
-            content += '\n(This file type cannot be previewed directly)'
+            content = self._format_file_info(file_path)
             with self.preview_lock:
                 self.current_previewed_file = file_path
                 try:
@@ -1893,6 +2895,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('_show_file_info failed')
             return None
+
     def _get_preview_max_size(self, min_width=480, min_height=480):
         try:
             width = self.media_view.winfo_width()
@@ -1904,6 +2907,7 @@ class QuanLog:
             return (max(1, int(width)), max(1, int(height)))
         except Exception:
             return (ui_px(min_width), ui_px(min_height))
+
     def _get_scaled_preview_max_size(self, factor=None):
         try:
             base_media = getattr(self, '_media_view_base_size', None)
@@ -1914,6 +2918,7 @@ class QuanLog:
         except Exception:
             pass
         return self._get_preview_max_size(480, 480)
+
     def _refresh_image_preview_for_scale(self, factor=None):
         try:
             with self.preview_lock:
@@ -1928,6 +2933,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('refresh image preview for scale failed')
             return None
+
     def _resume_video_after_scale(self):
         try:
             if not self._video_display_suspended and self._pending_video_max_size is None:
@@ -1946,11 +2952,15 @@ class QuanLog:
         except Exception:
             self.logger.exception('resume video after scale failed')
             return None
+
     def _load_image_preview(self, file_path):
         try:
             with self.preview_lock:
                 self.current_previewed_file = file_path
-                self.current_previewed_mtime = None
+                try:
+                    self.current_previewed_mtime = os.path.getmtime(file_path)
+                except Exception:
+                    self.current_previewed_mtime = None
             file_size = self._get_file_size(file_path)
             if file_size > MAX_PREVIEW_SIZE_BYTES:
                 message = f"Image is too large to preview ({round(file_size / (1024 * 1024), 2)} MB). Maximum preview size is {MAX_PREVIEW_SIZE_MB} MB."
@@ -1976,6 +2986,7 @@ class QuanLog:
             self.logger.exception('load image error')
             self.root.after(0, lambda: self._update_text_preview(f"Failed to load image: {os.path.basename(file_path)}", file_path))
             return None
+
     def _update_image_preview(self, img, file_path):
         try:
             with self.preview_lock:
@@ -1989,16 +3000,11 @@ class QuanLog:
                 tk_image = ImageTk.PhotoImage(img)
                 label.config(image=tk_image, text='')
                 label.image = tk_image
-            with self.preview_lock:
-                if self.current_previewed_file == file_path:
-                    try:
-                        self.current_previewed_mtime = os.path.getmtime(file_path)
-                    except Exception:
-                        self.current_previewed_mtime = None
             return None
         except Exception:
             self.logger.exception('update image error')
             return None
+
     def _stop_video(self):
         with self.state_lock:
             self.stop_video_flag = True
@@ -2016,6 +3022,7 @@ class QuanLog:
             cv2.destroyAllWindows()
         except Exception:
             return None
+
     def _prepare_video_preview(self):
         try:
             self._clear_media_display()
@@ -2025,6 +3032,7 @@ class QuanLog:
         with self.preview_lock:
             self.current_previewed_file = None
             self.current_previewed_mtime = None
+
     def _play_video(self, file_path):
         max_width, max_height = self._get_preview_max_size(480, 360)
         self._stop_audio()
@@ -2051,6 +3059,7 @@ class QuanLog:
                     self.video_resume_event.set()
             return None
         self._start_audio_extraction(file_path)
+
     def _toggle_video_playback(self, event=None):
         try:
             with self.state_lock:
@@ -2076,6 +3085,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('toggle video playback failed')
         return None
+
     def _mci_command(self, command):
         if sys.platform != 'win32':
             return None
@@ -2089,6 +3099,7 @@ class QuanLog:
         except Exception:
             self.logger.debug('audio command exception', exc_info=True)
             return None
+
     def _close_audio_locked(self):
         temp_path = self.audio_temp_path
         self.audio_temp_path = None
@@ -2099,16 +3110,15 @@ class QuanLog:
         self.audio_started = False
         self.audio_playing = False
         if temp_path:
-            try:
-                os.remove(temp_path)
-            except Exception:
-                pass
+            _remove_file_silently(temp_path)
         return None
+
     def _stop_audio(self):
         with self.audio_lock:
             self.audio_generation += 1
             self._close_audio_locked()
         return None
+
     def _start_audio_extraction(self, file_path):
         if sys.platform != 'win32':
             return None
@@ -2121,18 +3131,24 @@ class QuanLog:
         except Exception:
             self.logger.exception('start audio extraction failed')
         return None
+
     @staticmethod
     def _get_audio_source_path(file_path):
+        def get_short_path(value):
+            try:
+                buffer = ctypes.create_unicode_buffer(1024)
+                length = ctypes.windll.kernel32.GetShortPathNameW(value, buffer, 1024)
+                if 0 < length < 1024 and buffer.value.isascii():
+                    return buffer.value
+            except Exception:
+                pass
+            return None
         path = os.fspath(file_path)
         if sys.platform != 'win32' or path.isascii():
             return path, None
-        try:
-            buffer = ctypes.create_unicode_buffer(1024)
-            length = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, 1024)
-            if 0 < length < 1024 and buffer.value.isascii():
-                return buffer.value, None
-        except Exception:
-            pass
+        short_path = get_short_path(path)
+        if short_path:
+            return short_path, None
         temp_copy = None
         try:
             suffix = os.path.splitext(path)[1]
@@ -2146,24 +3162,17 @@ class QuanLog:
                 os.link(path, temp_copy)
             except Exception:
                 shutil.copyfile(path, temp_copy)
-            resolved = temp_copy
-            try:
-                buffer = ctypes.create_unicode_buffer(1024)
-                length = ctypes.windll.kernel32.GetShortPathNameW(temp_copy, buffer, 1024)
-                if 0 < length < 1024 and buffer.value.isascii():
-                    resolved = buffer.value
-            except Exception:
-                pass
+            resolved = get_short_path(temp_copy) or temp_copy
             if resolved.isascii():
                 return resolved, temp_copy
         except Exception:
             if temp_copy:
-                try:
-                    os.remove(temp_copy)
-                except Exception:
-                    pass
+                _remove_file_silently(temp_copy)
             return path, None
+        if temp_copy:
+            _remove_file_silently(temp_copy)
         return path, None
+
     def _extract_video_audio(self, file_path, generation):
         cap = None
         temp_path = None
@@ -2251,30 +3260,19 @@ class QuanLog:
                 except Exception:
                     pass
             if temp_path:
-                try:
-                    os.remove(temp_path)
-                except Exception:
-                    pass
+                _remove_file_silently(temp_path)
             if source_copy:
-                try:
-                    os.remove(source_copy)
-                except Exception:
-                    pass
+                _remove_file_silently(source_copy)
+
     def _on_audio_ready(self, temp_path, generation):
         try:
             with self.audio_lock:
                 if generation != self.audio_generation:
-                    try:
-                        os.remove(temp_path)
-                    except Exception:
-                        pass
+                    _remove_file_silently(temp_path)
                     return None
                 self._close_audio_locked()
                 if self._mci_command(f'open "{temp_path}" type waveaudio alias {self.audio_alias}') is None:
-                    try:
-                        os.remove(temp_path)
-                    except Exception:
-                        pass
+                    _remove_file_silently(temp_path)
                     return None
                 self.audio_temp_path = temp_path
                 self.audio_ready = True
@@ -2288,6 +3286,7 @@ class QuanLog:
         except Exception:
             self.logger.debug('audio ready callback failed', exc_info=True)
         return None
+
     def _audio_play_from_position(self, position_ms=0):
         with self.audio_lock:
             if not self.audio_ready or self.audio_playing:
@@ -2306,12 +3305,14 @@ class QuanLog:
                 self.audio_started = True
                 self.audio_playing = True
         return None
+
     def _audio_pause(self):
         with self.audio_lock:
             if self.audio_ready and self.audio_playing:
                 if self._mci_command(f'pause {self.audio_alias}') is not None:
                     self.audio_playing = False
         return None
+
     def _audio_restart_from_zero(self, file_path=None):
         if file_path is not None:
             with self.state_lock:
@@ -2324,6 +3325,7 @@ class QuanLog:
                 self.audio_started = True
                 self.audio_playing = True
         return None
+
     @staticmethod
     def _calc_scaled_size(frame_width, frame_height, max_width, max_height):
         try:
@@ -2331,6 +3333,7 @@ class QuanLog:
             return (int(frame_width * scale), int(frame_height * scale))
         except Exception:
             return (frame_width, frame_height)
+
     @staticmethod
     def _video_frame_to_image(frame, display_width, display_height):
         if frame is None:
@@ -2341,6 +3344,7 @@ class QuanLog:
             frame = cv2.resize(frame, (display_width, display_height), interpolation=interpolation)
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         return Image.fromarray(frame)
+
     def _video_worker(self, file_path, max_width=480, max_height=360):
         cap = None
         try:
@@ -2490,6 +3494,7 @@ class QuanLog:
         except Exception:
             self.logger.exception('video worker error')
         return None
+
     def _convert_and_update_video_frame(self, pil_img, clear_loading=False):
         self._video_frame_slot = (pil_img, clear_loading)
         if self._video_display_suspended:
@@ -2498,6 +3503,7 @@ class QuanLog:
             return None
         self._video_render_scheduled = True
         self.root.after(0, self._drain_video_frame)
+
     def _drain_video_frame(self):
         self._video_render_scheduled = False
         if self._video_display_suspended:
@@ -2523,18 +3529,32 @@ class QuanLog:
         except Exception:
             self.logger.exception('drain video frame failed')
             return None
+
     def _show_video_loading_message(self):
         label = getattr(self, 'preview_media_label', None)
         if label and label.cget('text') == '':
             label.config(text='Loading video...', font=self.en_font_14)
         return None
+
     def _clear_video_loading_message(self):
         label = getattr(self, 'preview_media_label', None)
         if label and label.cget('text') != '':
             label.config(text='')
         return None
+
     def stop(self):
         try:
+            for attr in ('_preview_watch_after_id', '_resize_after_id', '_size_enforce_after_id', 'search_delay', '_log_font_apply_after_id'):
+                after_id = getattr(self, attr, None)
+                if after_id is not None:
+                    try:
+                        self.root.after_cancel(after_id)
+                    except Exception:
+                        pass
+                    try:
+                        setattr(self, attr, None)
+                    except Exception:
+                        pass
             self.stop_event.set()
             self.preview_thread_running = False
             try:
@@ -2562,18 +3582,20 @@ class QuanLog:
             try:
                 if getattr(self, 'log_consumer_thread', None):
                     self.log_consumer_thread.join(timeout=2)
-                    return None
             except Exception:
-                return None
+                pass
             return None
         except Exception:
             self.logger.exception('stop error')
             return None
+
     def __del__(self):
         try:
             self.stop()
         except Exception:
             return None
+
+
 if __name__ == '__main__':
     app = ttkbs.Window(themename='flatly')
     apply_tk_scaling(app, SYSTEM_DPI)
