@@ -71,7 +71,7 @@ MAX_PREVIEW_SIZE_BYTES = MAX_PREVIEW_SIZE_MB * 1024 * 1024
 ENCODINGS = ('utf-8', 'gbk', 'gb2312', 'utf-8-sig')
 FILE_TYPES = {'direct_open': ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.wps', '.et', '.dps'), 'video': ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv', '.webm'), 'text': ('.txt', '.py', '.json', '.md', '.ini', '.conf', '.log', '.csv', '.java', '.go', '.html', '.htm', '.css', '.js', '.ts', '.php', '.c', '.cpp', '.h', '.hpp', '.sh', '.bat', '.xml', '.yaml', '.yml'), 'image': ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tiff', '.ico', '.webp')}
 MARKDOWN_TYPES = ('.md', '.markdown')
-PROJECT_PREFIX = '📁 '
+DATE_PREFIX = '📅 '
 PREVIEW_REFRESH_INTERVAL_MS = 400
 LOG_TYPE_MAP = {'text': ('TEXT_SAVE', 'Text saved: {content}'), 'file': ('FILE_UPLOAD', 'File saved: {filename} ({size}KB)'), 'delete': ('FILE_DELETE', 'File deleted: {filename}'), 'copy': ('FILE_COPY', 'Copied: {filename}')}
 DAILY_TEXT_FILENAME_PATTERN = re.compile(r'\d{8}\.txt')
@@ -159,13 +159,10 @@ class QuanLog:
         self._setup_window()
         self._setup_no_border_styles()
         self.current_dir = Path.cwd()
-        self.current_project = None
-        self.current_project_dir = None
-        self.project_tree_items = {}
-        self.expanded_projects = set()
-        self.expanded_dates = set()
-        self.project_log_lock = threading.Lock()
-        self._update_project_paths()
+        self.date_tree_items = {}
+        self.collapsed_dates = set()
+        self.log_lock = threading.Lock()
+        self._update_date_paths()
         self.selected_files = []
         self.is_working = False
         self.video_lock = threading.Lock()
@@ -260,7 +257,7 @@ class QuanLog:
             self.logger.addHandler(logging.NullHandler())
         return None
 
-    def _write_log_record(self, record: dict, project_dir=None):
+    def _write_log_record(self, record: dict):
         line = None
         try:
             if record.get('type') == 'TEXT_SAVE':
@@ -275,16 +272,11 @@ class QuanLog:
             except Exception:
                 return None
         try:
-            if project_dir is None:
-                project_dir = getattr(self, 'current_project_dir', None)
-            if project_dir is None:
-                return None
-            project_dir = Path(project_dir)
             year = str(record.get('time', ''))[:4]
             if not year.isdigit():
                 year = datetime.now().strftime('%Y')
-            log_path = project_dir / year / f"{year}.log"
-            with self.project_log_lock:
+            log_path = self.current_dir / year / f"{year}.log"
+            with self.log_lock:
                 try:
                     os.makedirs(log_path.parent, exist_ok=True)
                 except Exception:
@@ -347,84 +339,13 @@ class QuanLog:
         except Exception:
             return None
 
-    def _update_project_paths(self, project_dir=None):
+    def _update_date_paths(self):
         now = datetime.now()
         year = now.strftime('%Y')
         month = now.strftime('%m')
         day = now.strftime('%d')
-        project_dir = Path(project_dir) if project_dir is not None else None
-        if project_dir is None:
-            self.date_path = None
-            self.text_save_path = None
-            return None
-        self.date_path = project_dir / year / month / day
+        self.date_path = self.current_dir / year / month / day
         self.text_save_path = self.date_path / f"{now.strftime('%Y%m%d')}.txt"
-        return None
-
-    @staticmethod
-    def _is_project_name(name):
-        if not name or name.startswith('.') or name.startswith('__'):
-            return False
-        if re.fullmatch(r'\d{4}', name):
-            return False
-        return True
-
-    def _list_project_dirs(self):
-        projects = []
-        try:
-            root = self.current_dir
-            if not root.exists():
-                return projects
-            with os.scandir(root) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir() and self._is_project_name(entry.name):
-                            projects.append(Path(entry.path))
-                    except OSError:
-                        continue
-        except Exception:
-            self.logger.exception('list project dirs failed')
-        projects.sort(key=lambda path: path.name.casefold())
-        return projects
-
-    def _project_dir_for_path(self, file_path):
-        try:
-            root = self.current_dir.resolve()
-            file_path = Path(file_path).resolve()
-            relative = file_path.relative_to(root)
-            if len(relative.parts) >= 2:
-                name = relative.parts[0]
-                candidate = root / name
-                if self._is_project_name(name) and candidate.is_dir():
-                    return candidate
-        except Exception:
-            pass
-        return None
-
-    def _project_name_from_item(self, item_id, item=None):
-        try:
-            if item is None:
-                item = self.file_tree.item(item_id)
-            tags = item.get('tags') or ()
-            if 'project' not in tags:
-                return None
-            text = item.get('text', '')
-            if text.startswith(PROJECT_PREFIX):
-                return text[len(PROJECT_PREFIX):].strip()
-        except Exception:
-            pass
-        return None
-
-    def _update_active_project_highlight(self):
-        try:
-            for project_name, item_id in list(self.project_tree_items.items()):
-                try:
-                    tags = ('project', 'active_project') if project_name == self.current_project else ('project',)
-                    self.file_tree.item(item_id, tags=tags)
-                except Exception:
-                    pass
-        except Exception:
-            pass
         return None
 
     def _refresh_upload_button_state(self):
@@ -434,29 +355,9 @@ class QuanLog:
                 return None
             text = self.text_input.get('1.0', END).strip()
             has_input = bool(text) or bool(getattr(self, 'selected_files', None))
-            has_project = getattr(self, 'current_project_dir', None) is not None
-            self.upload_btn.config(state=NORMAL if has_input and has_project else DISABLED)
+            self.upload_btn.config(state=NORMAL if has_input else DISABLED)
         except Exception:
             pass
-        return None
-
-    def _select_project(self, project_name):
-        try:
-            if not self._is_project_name(project_name):
-                return None
-            project_dir = self.current_dir / project_name
-            if not project_dir.is_dir():
-                return None
-            changed = project_name != self.current_project
-            self.current_project = project_name
-            self.current_project_dir = project_dir
-            self._update_project_paths(project_dir)
-            self._update_active_project_highlight()
-            self._refresh_upload_button_state()
-            if changed:
-                self.log_queue.put(f"Project selected: {project_name}")
-        except Exception:
-            self.logger.exception('select project failed')
         return None
 
     def _init_ui(self):
@@ -558,12 +459,6 @@ class QuanLog:
         self.file_tree.bind('<Double-1>', self._on_file_double_click)
         self.file_tree.bind('<Delete>', self._on_delete_file)
         self.file_tree.bind('<Configure>', self._on_file_tree_configure, add='+')
-        try:
-            self.project_tree_font = tkfont.Font(font=self.default_ui_font, weight='bold')
-            self.file_tree.tag_configure('project', font=self.project_tree_font)
-            self.file_tree.tag_configure('active_project', font=self.project_tree_font)
-        except Exception:
-            pass
         return frame
 
     @staticmethod
@@ -1034,7 +929,7 @@ class QuanLog:
             self.logger.exception('append_log failed')
             return None
 
-    def write_log(self, log_type, project_dir=None, **kwargs):
+    def write_log(self, log_type, **kwargs):
         if log_type not in LOG_TYPE_MAP:
             return None
         label, ui_template = LOG_TYPE_MAP[log_type]
@@ -1056,7 +951,7 @@ class QuanLog:
                     filename = kwargs.get('filename', '')
                     record['filename'] = filename
                     ui_msg = ui_template.format(filename=filename)
-            self._write_log_record(record, project_dir)
+            self._write_log_record(record)
             self.log_queue.put(ui_msg)
         except Exception:
             self.logger.exception('write_log failed')
@@ -1211,10 +1106,6 @@ class QuanLog:
         if self.is_working:
             Messagebox.show_info('Info', 'Task is running!')
             return None
-        if getattr(self, 'current_project_dir', None) is None:
-            Messagebox.show_info('Info', 'Please select a project first!')
-            self._refresh_upload_button_state()
-            return None
         try:
             text = self.text_input.get('1.0', END).strip()
             files = [f for f in self.selected_files if os.path.isfile(f)]
@@ -1224,13 +1115,12 @@ class QuanLog:
         if not text and not files:
             self._refresh_upload_button_state()
             return None
-        self._update_project_paths(self.current_project_dir)
-        project_dir = self.current_project_dir
+        self._update_date_paths()
         date_path = self.date_path
         text_save_path = self.text_save_path
         self._set_working_state(True)
         try:
-            self.thread_pool.submit(self._upload_worker, text, files, project_dir, date_path, text_save_path)
+            self.thread_pool.submit(self._upload_worker, text, files, date_path, text_save_path)
         except Exception:
             self.logger.exception('upload submit error')
             self._set_working_state(False)
@@ -1241,10 +1131,9 @@ class QuanLog:
         self.search_entry.select_range(0, END)
         return 'break'
 
-    def _upload_worker(self, text, files, project_dir, date_path, text_save_path):
+    def _upload_worker(self, text, files, date_path, text_save_path):
         text_target = None
         try:
-            project_dir = Path(project_dir)
             date_path = Path(date_path)
             text_save_path = Path(text_save_path)
             os.makedirs(date_path, exist_ok=True)
@@ -1253,7 +1142,7 @@ class QuanLog:
                 try:
                     with open(target, 'a', encoding='utf-8') as file:
                         file.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n\n")
-                    self.write_log('text', project_dir=project_dir, content=text)
+                    self.write_log('text', content=text)
                     text_target = target
                 except Exception:
                     self.logger.exception('writing daily text failed')
@@ -1269,7 +1158,7 @@ class QuanLog:
                         except Exception:
                             pass
                         size = round(os.path.getsize(src) / 1024, 2)
-                        self.write_log('file', project_dir=project_dir, filename=os.path.basename(target), size=size)
+                        self.write_log('file', filename=os.path.basename(target), size=size)
                 except Exception:
                     self.logger.exception('file copy error')
                     continue
@@ -1317,15 +1206,15 @@ class QuanLog:
     def _on_refresh_hotkey(self, event=None):
         try:
             self._refresh_file_list()
-            self.log_queue.put('Project list refreshed')
+            self.log_queue.put('File list refreshed')
         except Exception:
             self.logger.exception('refresh hotkey failed')
         return 'break'
 
-    def _scan_project_files(self, project_dir, generation=None):
+    def _scan_date_files(self, generation=None):
         dates = {}
         try:
-            root = Path(project_dir)
+            root = self.current_dir
             if not root.exists():
                 return dates
             today = date.today()
@@ -1394,18 +1283,10 @@ class QuanLog:
     def _load_files_worker(self, generation=None):
         cache = {}
         try:
-            for project_dir in self._list_project_dirs():
-                if generation is not None and generation != self._file_scan_generation:
-                    return None
-                try:
-                    cache[project_dir.name] = self._scan_project_files(project_dir, generation)
-                except Exception:
-                    self.logger.exception('load project files error')
-                    cache[project_dir.name] = {}
-                if generation is not None and generation != self._file_scan_generation:
-                    return None
+            cache = self._scan_date_files(generation)
         except Exception:
             self.logger.exception('load files error')
+            cache = {}
         try:
             with self.cache_lock:
                 stale = generation is not None and generation != self._file_scan_generation
@@ -1421,11 +1302,10 @@ class QuanLog:
     def _rebuild_index(self, cache):
         new_index = []
         try:
-            for project_name, dates in cache.items():
-                for date_str, files in dates.items():
-                    for file_path in files:
-                        name = os.path.basename(file_path)
-                        new_index.append({'project': project_name, 'name': name.lower(), 'path': file_path, 'date': date_str})
+            for date_str, files in cache.items():
+                for file_path in files:
+                    name = os.path.basename(file_path)
+                    new_index.append({'name': name.lower(), 'path': file_path, 'date': date_str})
         except Exception:
             self.logger.exception('rebuild index loop error')
         with self.index_lock:
@@ -1433,27 +1313,15 @@ class QuanLog:
 
     def _capture_tree_open_state(self):
         try:
-            for project_name, project_node in list(self.project_tree_items.items()):
+            for date_str, date_node in list(self.date_tree_items.items()):
                 try:
-                    project_open = bool(self.file_tree.item(project_node, 'open'))
+                    date_open = bool(self.file_tree.item(date_node, 'open'))
                 except Exception:
                     continue
-                if project_open:
-                    self.expanded_projects.add(project_name)
+                if date_open:
+                    self.collapsed_dates.discard(date_str)
                 else:
-                    self.expanded_projects.discard(project_name)
-                for date_node in self.file_tree.get_children(project_node):
-                    try:
-                        date_item = self.file_tree.item(date_node)
-                    except Exception:
-                        continue
-                    if 'date' not in (date_item.get('tags') or ()):
-                        continue
-                    key = (project_name, date_item.get('text', ''))
-                    if self.file_tree.item(date_node, 'open'):
-                        self.expanded_dates.add(key)
-                    else:
-                        self.expanded_dates.discard(key)
+                    self.collapsed_dates.add(date_str)
         except Exception:
             self.logger.exception('capture tree open state failed')
         return None
@@ -1464,26 +1332,21 @@ class QuanLog:
             children = self.file_tree.get_children()
             if children:
                 self.file_tree.delete(*children)
-            self.project_tree_items = {}
+            self.date_tree_items = {}
             if message:
                 self.file_tree.insert('', END, text=message, tags=('message',))
                 return None
             filename_width = self._filename_available_width()
-            for project_name in sorted(cache.keys(), key=lambda name: name.casefold()):
-                dates = cache.get(project_name) or {}
-                project_tags = ('project', 'active_project') if project_name == self.current_project else ('project',)
-                project_open = project_name in self.expanded_projects
-                project_node = self.file_tree.insert('', END, text=f"{PROJECT_PREFIX}{project_name}", open=project_open, tags=project_tags)
-                self.project_tree_items[project_name] = project_node
-                for date_str in sorted(dates.keys(), reverse=True):
-                    files = dates[date_str]
-                    if not files:
-                        continue
-                    date_open = (project_name, date_str) in self.expanded_dates
-                    date_node = self.file_tree.insert(project_node, END, text=date_str, open=date_open, tags=('date',))
-                    for file_path in sorted(files):
-                        name = self._truncate_filename(os.path.basename(file_path), filename_width)
-                        self.file_tree.insert(date_node, END, text=name, values=[file_path], tags=('file',))
+            for date_str in sorted(cache.keys(), reverse=True):
+                files = cache.get(date_str) or []
+                if not files:
+                    continue
+                date_open = date_str not in self.collapsed_dates
+                date_node = self.file_tree.insert('', END, text=f"{DATE_PREFIX}{date_str}", open=date_open, tags=('date',))
+                self.date_tree_items[date_str] = date_node
+                for file_path in sorted(files):
+                    name = self._truncate_filename(os.path.basename(file_path), filename_width)
+                    self.file_tree.insert(date_node, END, text=name, values=[file_path], tags=('file',))
             return None
         except Exception:
             self.logger.exception('render file tree failed')
@@ -1491,11 +1354,6 @@ class QuanLog:
 
     def _update_file_tree(self, cache):
         try:
-            if self.current_project and self.current_project not in cache:
-                self.current_project = None
-                self.current_project_dir = None
-                self._update_project_paths(None)
-                self._refresh_upload_button_state()
             try:
                 if self.search_entry.get().strip():
                     self._filter_file_list()
@@ -1545,7 +1403,7 @@ class QuanLog:
             index_entries = self.search_index
         for entry in index_entries:
             if keyword in entry['name']:
-                result.setdefault(entry['project'], {}).setdefault(entry['date'], []).append(entry['path'])
+                result.setdefault(entry['date'], []).append(entry['path'])
         if not result:
             self._render_file_tree({}, message='No matching files found!')
             return None
@@ -1621,7 +1479,7 @@ class QuanLog:
                     time.sleep(0.1)
                     continue
             if success:
-                self.write_log('delete', project_dir=self._project_dir_for_path(file_path), filename=os.path.basename(file_path))
+                self.write_log('delete', filename=os.path.basename(file_path))
             self.root.after(0, lambda: self._finalize_delete(tree_item, success, file_path))
         except Exception:
             self.root.after(0, lambda: self._finalize_delete(tree_item, False, file_path))
@@ -1632,16 +1490,11 @@ class QuanLog:
             if success:
                 if file_path:
                     with self.cache_lock:
-                        removed = False
-                        for dates in self.original_cache.values():
-                            for date_str, files in list(dates.items()):
-                                if file_path in files:
-                                    files.remove(file_path)
-                                    if not files:
-                                        dates.pop(date_str, None)
-                                    removed = True
-                                    break
-                            if removed:
+                        for date_str, files in list(self.original_cache.items()):
+                            if file_path in files:
+                                files.remove(file_path)
+                                if not files:
+                                    self.original_cache.pop(date_str, None)
                                 break
                     with self.index_lock:
                         self.search_index = [i for i in self.search_index if i.get('path') != file_path]
@@ -1676,17 +1529,16 @@ class QuanLog:
 
     def _remove_empty_date_nodes(self):
         try:
-            for project_node in list(self.file_tree.get_children()):
-                project_item = self.file_tree.item(project_node)
-                if 'project' not in (project_item.get('tags') or ()):
+            for date_node in list(self.file_tree.get_children()):
+                date_item = self.file_tree.item(date_node)
+                if 'date' not in (date_item.get('tags') or ()):
                     continue
-                for date_node in list(self.file_tree.get_children(project_node)):
-                    date_item = self.file_tree.item(date_node)
-                    if 'date' not in (date_item.get('tags') or ()):
-                        continue
-                    if self.file_tree.get_children(date_node):
-                        continue
-                    self.file_tree.delete(date_node)
+                if self.file_tree.get_children(date_node):
+                    continue
+                text = date_item.get('text', '')
+                if text.startswith(DATE_PREFIX):
+                    self.date_tree_items.pop(text[len(DATE_PREFIX):], None)
+                self.file_tree.delete(date_node)
         except Exception:
             self.logger.exception('_remove_empty_date_nodes failed')
             return None
@@ -1831,17 +1683,16 @@ class QuanLog:
             if not paths:
                 self.log_queue.put('Copy: no valid file selected')
                 return 'break'
-            project_dir = self._project_dir_for_path(paths[0])
             if sys.platform == 'win32':
                 success = self._set_clipboard_files(paths)
                 if success:
-                    self.write_log('copy', project_dir=project_dir, filename=os.path.basename(paths[0]))
+                    self.write_log('copy', filename=os.path.basename(paths[0]))
                     self.log_queue.put(f"Copy: copied {len(paths)} file(s) to clipboard")
                     return 'break'
                 self.log_queue.put('Windows file list copy failed: falling back to text')
             try:
                 self._set_clipboard_text('\n'.join(paths))
-                self.write_log('copy', project_dir=project_dir, filename=os.path.basename(paths[0]))
+                self.write_log('copy', filename=os.path.basename(paths[0]))
                 self.log_queue.put(f"Copy: copied {len(paths)} file path(s) as text (non-Windows)")
             except Exception:
                 self.logger.exception('copy fallback exception')
@@ -1857,11 +1708,6 @@ class QuanLog:
             return None
         item_id = selection[0]
         item = self.file_tree.item(item_id)
-        if 'project' in (item.get('tags') or ()):
-            project_name = self._project_name_from_item(item_id, item)
-            if project_name:
-                self._select_project(project_name)
-            return None
         file_path = self._get_tree_item_path(item_id, item)
         if file_path:
             self._preview_file(file_path)
