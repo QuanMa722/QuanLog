@@ -17,7 +17,7 @@
 
 ### 简介
 
-QuanLog 是一个面向 Windows 的轻量级桌面工具，用于按项目整理每天的文字记录、文件和过程资料。它把程序运行目录下的每个普通子文件夹视为一个项目，并将上传的内容归档到该项目的“年份 / 月份 / 日期”目录中。它适合记录每日计划、学习资料、项目文档、截图和其他随手文件，并提供统一的预览、搜索和打开入口。
+QuanLog 是一个面向 Windows 的轻量级桌面工具，用于按项目整理每天的文字记录、文件和过程资料。它把程序运行目录下的每个普通子文件夹视为一个项目，并将上传的内容归档到该项目的“年份 / 月份 / 日期”目录中。它适合用于工作记录、资料整理、项目文档和截图归档，并提供统一的预览、搜索和打开入口。
 
 所有数据都保存在本地；除打开 Markdown 中的外部链接时调用系统浏览器外，程序本身不需要网络连接。
 
@@ -37,7 +37,7 @@ QuanLog 是一个面向 Windows 的轻量级桌面工具，用于按项目整理
 ### 使用方法
 
 1. 将 `QuanLog.exe` 放到你希望存放项目数据的目录中。
-2. 在同一个目录下新建项目文件夹，例如 `数学作业`、`每日计划`。以 `.` 或 `__` 开头的文件夹以及四位年份文件夹不会显示为项目。
+2. 在同一个目录下新建项目文件夹，例如 `ProjectA`、`ProjectB`（名称可自行替换）。以 `.` 或 `__` 开头的文件夹以及四位年份文件夹不会显示为项目。
 3. 双击 `QuanLog.exe`。在右侧文件树中点击项目名称，选中当前项目。
 4. 在左侧输入文字，或选择/拖入文件，然后点击 `Upload`。内容会写入该项目当天的日期目录。
 5. 单击文件可预览；双击 `txt`、图片、视频或文档可交给系统默认程序处理。
@@ -50,14 +50,14 @@ QuanLog 是一个面向 Windows 的轻量级桌面工具，用于按项目整理
 
 ```text
 你的根目录/
-├─ 数学作业/
+├─ ProjectA/
 │  └─ 2026/
 │     ├─ 12/
 │     │  └─ 21/
 │     │     ├─ 20261221.txt
 │     │     └─ report.pdf
 │     └─ 2026.log
-├─ 每日计划/
+├─ ProjectB/
 └─ QuanLog.exe
 ```
 
@@ -76,7 +76,7 @@ python main.py
 
 ### About
 
-QuanLog is a lightweight Windows desktop tool for organizing daily notes, files, and project materials. It treats every normal subfolder of its working directory as a project and files uploads into a `year / month / day` structure. It is useful for daily plans, study materials, project documents, screenshots, and other ad-hoc files, with a shared preview, search, and open workflow.
+QuanLog is a lightweight Windows desktop tool for organizing daily notes, files, and project materials. It treats every normal subfolder of its working directory as a project and files uploads into a `year / month / day` structure. It is useful for work notes, reference materials, project documents, screenshots, and other everyday files, with a unified preview, search, and open workflow.
 
 All data stays local. The application does not require a network connection; the system browser is used only when you open an external link in a Markdown preview.
 
@@ -96,7 +96,7 @@ All data stays local. The application does not require a network connection; the
 ### Getting started
 
 1. Place `QuanLog.exe` in the directory where you want project data to live.
-2. Create project folders inside that directory, for example `Math` or `DailyPlan`. Folders whose names start with `.` or `__`, and four-digit year folders, are ignored as projects.
+2. Create project folders inside that directory, for example `ProjectA` or `ProjectB` (use your own names). Folders whose names start with `.` or `__`, and four-digit year folders, are ignored as projects.
 3. Start `QuanLog.exe` and click a project name in the file tree on the right to select it.
 4. Type in the left editor, or select/drop files, then click `Upload`. The content is written to the current date's folder for that project.
 5. Click a file to preview it. Double-click `txt`, images, videos, or documents to open them in the system default application.
@@ -109,14 +109,14 @@ All data stays local. The application does not require a network connection; the
 
 ```text
 your-root/
-├─ MyProject/
+├─ ProjectA/
 │  └─ 2026/
 │     ├─ 12/
 │     │  └─ 21/
 │     │     ├─ 20261221.txt
 │     │     └─ report.pdf
 │     └─ 2026.log
-├─ DailyPlan/
+├─ ProjectB/
 └─ QuanLog.exe
 ```
 
