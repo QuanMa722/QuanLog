@@ -70,6 +70,7 @@ MAX_PREVIEW_SIZE_MB = 10
 MAX_PREVIEW_SIZE_BYTES = MAX_PREVIEW_SIZE_MB * 1024 * 1024
 MAX_TEXT_PREVIEW_CHARS = 50000
 MAX_TEXT_PREVIEW_LINES = 1000
+MAX_TEXT_PREVIEW_LINE_WIDTH = 200
 MAX_LOG_DISPLAY_CHARS = 2000
 ENCODINGS = ('utf-8', 'gbk', 'gb2312', 'utf-8-sig')
 FILE_TYPES = {'direct_open': ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.wps', '.et', '.dps'), 'video': ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv', '.webm'), 'text': ('.txt', '.py', '.json', '.md', '.ini', '.conf', '.log', '.csv', '.java', '.go', '.html', '.htm', '.css', '.js', '.ts', '.php', '.c', '.cpp', '.h', '.hpp', '.sh', '.bat', '.xml', '.yaml', '.yml'), 'image': ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tiff', '.ico', '.webp')}
@@ -2084,13 +2085,14 @@ class QuanLog:
         state = None
         changed_state = False
         try:
+            display_content = self._wrap_preview_text_lines(content)
             state = self.preview_text.cget('state')
             if state == 'disabled':
                 self.preview_text.config(state='normal')
                 changed_state = True
             self.preview_text.delete('1.0', 'end')
-            if content:
-                self.preview_text.insert('1.0', content)
+            if display_content:
+                self.preview_text.insert('1.0', display_content)
             else:
                 self.preview_text.insert('1.0', 'Empty file')
             self.preview_text.see('1.0')
@@ -2182,6 +2184,37 @@ class QuanLog:
             return shown + notice
         except Exception:
             return content[:MAX_TEXT_PREVIEW_CHARS]
+
+    @staticmethod
+    def _wrap_preview_text_lines(content, width=MAX_TEXT_PREVIEW_LINE_WIDTH, start_column=0):
+        try:
+            if not content or width <= 0:
+                return content
+            column = max(0, int(start_column))
+            wrapped = []
+            for line in content.splitlines(keepends=True):
+                body = line.rstrip('\r\n')
+                ending = line[len(body):]
+                remaining = body
+                while remaining:
+                    space = width - column
+                    if space <= 0:
+                        wrapped.append('\n')
+                        column = 0
+                        space = width
+                    chunk = remaining[:space]
+                    wrapped.append(chunk)
+                    remaining = remaining[space:]
+                    column += len(chunk)
+                    if remaining:
+                        wrapped.append('\n')
+                        column = 0
+                wrapped.append(ending)
+                if ending:
+                    column = 0
+            return ''.join(wrapped)
+        except Exception:
+            return content
 
     def _read_preview_text_content(self, file_path):
         file_size = self._get_file_size(file_path)
@@ -2424,6 +2457,11 @@ class QuanLog:
         if not text:
             return None
         start = self.preview_text.index('end-1c')
+        try:
+            start_column = int(start.rsplit('.', 1)[1])
+        except Exception:
+            start_column = 0
+        text = self._wrap_preview_text_lines(text, start_column=start_column)
         self.preview_text.insert('end-1c', text, (font_tag,))
         end = self.preview_text.index('end-1c')
         for tag in links or ():
@@ -2686,6 +2724,11 @@ class QuanLog:
                 if code.endswith('\n'):
                     code = code[:-1]
                 if code:
+                    try:
+                        code_column = int(self.preview_text.index('end-1c').rsplit('.', 1)[1])
+                    except Exception:
+                        code_column = 0
+                    code = self._wrap_preview_text_lines(code, start_column=code_column)
                     self.preview_text.insert('end-1c', code, (self._md_font_tag(self._md_code_size, code=True),))
                 self._md_end_block(start, block_tag)
                 i += 1
@@ -2760,7 +2803,7 @@ class QuanLog:
                 except Exception:
                     self.logger.exception('markdown render failed')
                     self.preview_text.delete('1.0', 'end')
-                    self.preview_text.insert('1.0', content, (self._md_font_tag(self._md_body_size),))
+                    self.preview_text.insert('1.0', self._wrap_preview_text_lines(content), (self._md_font_tag(self._md_body_size),))
             self.preview_text.see('1.0')
             return None
         except Exception:

@@ -19,7 +19,7 @@ QuanLog is a Windows desktop file manager organized by date. There is no project
 - Text is appended to today's `YYYYMMDD.txt` with a timestamp
 - Duplicate filenames are renamed with `-1`, `-2`, etc.
 - In-app preview for text/code, Markdown, images, and video (with sound)
-- Long text and Markdown previews show at most 50,000 characters and 1,000 lines with a truncation notice; log entries are capped at 2,000 characters
+- Long text and Markdown previews show at most 50,000 characters and 1,000 lines with a truncation notice; overly long lines are wrapped into shorter display lines, and log entries are capped at 2,000 characters
 - Right-click images to open them in the system Photos app; right-click `txt`, videos, or documents to open them with their default application. Left double-click no longer opens files externally.
 - Drag files in or out, `Ctrl+C` to copy, `Delete` to remove, filename search, and `F5` to refresh
 - Operation log in the left panel and in `<year>/<year>.log` on disk
