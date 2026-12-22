@@ -20,7 +20,7 @@ QuanLog is a Windows desktop file manager organized by date. There is no project
 - Duplicate filenames are renamed with `-1`, `-2`, etc.
 - In-app preview for text/code, Markdown, images, and video (with sound)
 - Long text and Markdown previews show at most 50,000 characters and 1,000 lines with a truncation notice; overly long lines are wrapped into shorter display lines, and log entries are capped at 2,000 characters
-- Right-click images to open them in the system Photos app; right-click `txt`, videos, or documents to open them with their default application. Left double-click no longer opens files externally.
+- Right-click images to open them in the system Photos app, HTML files to open them in the default browser, and `txt`, videos, or documents to open them with their default application. Left double-click no longer opens files externally.
 - Drag files in or out, `Ctrl+C` to copy, `Delete` to remove, filename search, and `F5` to refresh
 - Operation log in the left panel and in `<year>/<year>.log` on disk
 - All data stays local
@@ -32,7 +32,7 @@ QuanLog is a Windows desktop file manager organized by date. There is no project
 1. Put `QuanLog.exe` in the folder where you want to store files.
 2. Start it. No project selection is needed.
 3. Type in the left editor, or use `Files` / drag files in, then click `Upload`.
-4. Content is saved to today's folder. Click a file to preview; right-click to open it with the default app.
+4. Content is saved to today's folder. Click a file to preview; right-click to open it with the system application (the default browser for HTML files).
 
 ## Folder layout
 

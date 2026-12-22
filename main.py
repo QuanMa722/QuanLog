@@ -75,6 +75,7 @@ MAX_LOG_DISPLAY_CHARS = 2000
 ENCODINGS = ('utf-8', 'gbk', 'gb2312', 'utf-8-sig')
 FILE_TYPES = {'direct_open': ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.wps', '.et', '.dps'), 'video': ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv', '.webm'), 'text': ('.txt', '.py', '.json', '.md', '.ini', '.conf', '.log', '.csv', '.java', '.go', '.html', '.htm', '.css', '.js', '.ts', '.php', '.c', '.cpp', '.h', '.hpp', '.sh', '.bat', '.xml', '.yaml', '.yml'), 'image': ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tiff', '.ico', '.webp')}
 MARKDOWN_TYPES = ('.md', '.markdown')
+BROWSER_TYPES = ('.html', '.htm')
 DATE_PREFIX = '📅 '
 PREVIEW_REFRESH_INTERVAL_MS = 400
 DRAG_START_THRESHOLD_PX = 8
@@ -1764,7 +1765,9 @@ class QuanLog:
             self.file_tree.selection_set(item_id)
             self.file_tree.focus(item_id)
             ext = os.path.splitext(file_path)[-1].lower()
-            if ext in FILE_TYPES['video'] or ext in FILE_TYPES['direct_open'] or ext in FILE_TYPES['image'] or ext == '.txt':
+            if ext in BROWSER_TYPES:
+                self.thread_pool.submit(self._open_in_browser, file_path)
+            elif ext in FILE_TYPES['video'] or ext in FILE_TYPES['direct_open'] or ext in FILE_TYPES['image'] or ext == '.txt':
                 self.thread_pool.submit(self._open_with_default_app, file_path)
             return 'break'
         except Exception:
@@ -1787,6 +1790,18 @@ class QuanLog:
         except Exception:
             self.logger.exception('open file error')
             return None
+
+    def _open_in_browser(self, file_path):
+        try:
+            if os.path.isfile(file_path):
+                url = Path(file_path).resolve().as_uri()
+                if webbrowser.open(url):
+                    self.log_queue.put(f"File opened in browser: {os.path.basename(file_path)}")
+                else:
+                    self.log_queue.put(f"Failed to open in browser: {os.path.basename(file_path)}")
+        except Exception:
+            self.logger.exception('open file in browser error')
+        return None
 
     def _start_preview_consumer(self):
         def consume():
