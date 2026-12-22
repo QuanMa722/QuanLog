@@ -68,6 +68,9 @@ REFERENCE_DPI = 120
 BASE_DPI = 96
 MAX_PREVIEW_SIZE_MB = 10
 MAX_PREVIEW_SIZE_BYTES = MAX_PREVIEW_SIZE_MB * 1024 * 1024
+MAX_TEXT_PREVIEW_CHARS = 50000
+MAX_TEXT_PREVIEW_LINES = 1000
+MAX_LOG_DISPLAY_CHARS = 2000
 ENCODINGS = ('utf-8', 'gbk', 'gb2312', 'utf-8-sig')
 FILE_TYPES = {'direct_open': ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.wps', '.et', '.dps'), 'video': ('.mp4', '.avi', '.mov', '.mkv', '.flv', '.wmv', '.webm'), 'text': ('.txt', '.py', '.json', '.md', '.ini', '.conf', '.log', '.csv', '.java', '.go', '.html', '.htm', '.css', '.js', '.ts', '.php', '.c', '.cpp', '.h', '.hpp', '.sh', '.bat', '.xml', '.yaml', '.yml'), 'image': ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tiff', '.ico', '.webp')}
 MARKDOWN_TYPES = ('.md', '.markdown')
@@ -908,7 +911,10 @@ class QuanLog:
 
     def _append_log(self, content):
         time_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        log_line = f"[{time_str}] {content}\n"
+        display_content = str(content)
+        if len(display_content) > MAX_LOG_DISPLAY_CHARS:
+            display_content = display_content[:MAX_LOG_DISPLAY_CHARS] + ' ... [truncated]'
+        log_line = f"[{time_str}] {display_content}\n"
         try:
             self.log_text.config(state=NORMAL)
             self.log_text.insert('1.0', log_line)
@@ -2155,6 +2161,28 @@ class QuanLog:
         except Exception:
             return content
 
+    @staticmethod
+    def _truncate_preview_text(content):
+        try:
+            if not content:
+                return content
+            total_chars = len(content)
+            total_lines = content.count('\n') + (0 if content.endswith('\n') else 1)
+            shown = content[:MAX_TEXT_PREVIEW_CHARS]
+            shown_lines = shown.splitlines(keepends=True)
+            if len(shown_lines) > MAX_TEXT_PREVIEW_LINES:
+                shown = ''.join(shown_lines[:MAX_TEXT_PREVIEW_LINES])
+            if len(shown) == total_chars:
+                return content
+            notice = (
+                f"\n\n[Preview truncated: showing at most {MAX_TEXT_PREVIEW_CHARS:,} characters "
+                f"and {MAX_TEXT_PREVIEW_LINES:,} lines. This file has {total_chars:,} characters "
+                f"and {total_lines:,} lines. Open the file outside QuanLog to view the full content.]"
+            )
+            return shown + notice
+        except Exception:
+            return content[:MAX_TEXT_PREVIEW_CHARS]
+
     def _read_preview_text_content(self, file_path):
         file_size = self._get_file_size(file_path)
         if file_size > MAX_PREVIEW_SIZE_BYTES:
@@ -2183,7 +2211,8 @@ class QuanLog:
                 content = file.read()
         if content.startswith('\ufeff'):
             content = content[1:]
-        return self._format_daily_text_preview(file_path, content)
+        content = self._format_daily_text_preview(file_path, content)
+        return self._truncate_preview_text(content)
 
     def _load_text_preview(self, file_path):
         self._load_text_like_preview(file_path, self._update_text_preview, 'load text preview error')
