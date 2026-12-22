@@ -463,6 +463,7 @@ class QuanLog:
         self.file_tree.pack(fill=BOTH, expand=True, padx=0, pady=(0, ui_px(5)))
         self.file_tree.bind('<<TreeviewSelect>>', self._on_file_click)
         self.file_tree.bind('<Double-1>', self._on_file_double_click)
+        self.file_tree.bind('<Button-3>', self._on_file_right_click)
         self.file_tree.bind('<Delete>', self._on_delete_file)
         self.file_tree.bind('<Configure>', self._on_file_tree_configure, add='+')
         return frame
@@ -1741,20 +1742,26 @@ class QuanLog:
         return None
 
     def _on_file_double_click(self, event):
-        selection = self.file_tree.selection()
-        if not selection:
-            return None
-        file_path = self._get_tree_item_path(selection[0])
-        if not file_path:
-            return None
-        ext = os.path.splitext(file_path)[-1].lower()
+        # Files are opened externally by right-click, not left double-click.
+        return None
+
+    def _on_file_right_click(self, event):
         try:
+            item_id = self.file_tree.identify_row(event.y)
+            if not item_id:
+                return None
+            item = self.file_tree.item(item_id)
+            file_path = self._get_tree_item_path(item_id, item)
+            if not file_path:
+                return None
+            self.file_tree.selection_set(item_id)
+            self.file_tree.focus(item_id)
+            ext = os.path.splitext(file_path)[-1].lower()
             if ext in FILE_TYPES['video'] or ext in FILE_TYPES['direct_open'] or ext in FILE_TYPES['image'] or ext == '.txt':
                 self.thread_pool.submit(self._open_with_default_app, file_path)
-                return None
-            self._preview_file(file_path)
+            return 'break'
         except Exception:
-            self.logger.exception('double click error')
+            self.logger.exception('right click error')
             return None
 
     def _open_with_default_app(self, file_path):
