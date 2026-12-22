@@ -73,6 +73,7 @@ FILE_TYPES = {'direct_open': ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', 
 MARKDOWN_TYPES = ('.md', '.markdown')
 DATE_PREFIX = '📅 '
 PREVIEW_REFRESH_INTERVAL_MS = 400
+DRAG_START_THRESHOLD_PX = 8
 LOG_TYPE_MAP = {'text': ('TEXT_SAVE', 'Text saved: {content}'), 'file': ('FILE_UPLOAD', 'File saved: {filename} ({size}KB)'), 'delete': ('FILE_DELETE', 'File deleted: {filename}'), 'copy': ('FILE_COPY', 'Copied: {filename}')}
 DAILY_TEXT_FILENAME_PATTERN = re.compile(r'\d{8}\.txt')
 DAILY_TEXT_TIMESTAMP_PATTERN = re.compile(r'(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?=\r?\n|\Z)')
@@ -154,6 +155,7 @@ class QuanLog:
         self.root.withdraw()
         self._setup_logger()
         self.dnd_enabled = False
+        self._internal_drag_paths = set()
         self._init_dnd()
         self._markdown_styles_ready = False
         self._setup_window()
@@ -206,11 +208,15 @@ class QuanLog:
         self.stop_event = threading.Event()
         self.audio_lock = threading.RLock()
         self.audio_generation = 0
+        self._audio_requested_generation = None
         self.audio_ready = False
         self.audio_started = False
         self.audio_playing = False
         self.audio_temp_path = None
         self.audio_alias = f'quanlog_audio_{id(self)}'
+        self._audio_command_queue = queue.Queue()
+        self._audio_command_thread = threading.Thread(target=self._audio_command_worker, daemon=True)
+        self._audio_command_thread.start()
         self._init_mixed_fonts()
         self._init_ui()
         self._setup_dnd()
@@ -980,6 +986,14 @@ class QuanLog:
                 self.logger.exception('initialize drag and drop failed')
             except Exception:
                 pass
+        if self.dnd_enabled:
+            try:
+                # tkdnd's default 3 px threshold makes normal clicks that
+                # jitter slightly start an unintended internal drag.
+                self.root.tk.call('set', '::tkdnd::_dx', DRAG_START_THRESHOLD_PX)
+                self.root.tk.call('set', '::tkdnd::_dy', DRAG_START_THRESHOLD_PX)
+            except Exception:
+                self.logger.debug('could not adjust drag start threshold', exc_info=True)
         return None
 
     def _setup_dnd(self):
@@ -997,6 +1011,7 @@ class QuanLog:
         try:
             self.file_tree.drag_source_register(1, DND_FILES_TYPE)
             self.file_tree.dnd_bind('<<DragInitCmd>>', self._on_file_drag_init)
+            self.file_tree.dnd_bind('<<DragEndCmd>>', self._on_file_drag_end)
         except Exception:
             self.logger.exception('setup drag source failed')
         return None
@@ -1043,6 +1058,11 @@ class QuanLog:
         if not files:
             self.log_queue.put('Drop ignored: no files')
             return DND_REFUSE_ACTION
+        if getattr(self, '_internal_drag_paths', None):
+            dropped_paths = {os.path.normcase(os.path.abspath(path)) for path in files}
+            if dropped_paths & self._internal_drag_paths:
+                self.log_queue.put('Drop ignored: file is already in the file list')
+                return DND_REFUSE_ACTION
         if self.is_working:
             self.log_queue.put('Task is running, please wait!')
             return DND_REFUSE_ACTION
@@ -1080,6 +1100,7 @@ class QuanLog:
     def _on_file_drag_init(self, event):
         if not getattr(self, 'dnd_enabled', False):
             return (DND_REFUSE_ACTION,)
+        self._internal_drag_paths = set()
         try:
             paths = self._get_drag_files(event)
         except Exception:
@@ -1087,7 +1108,12 @@ class QuanLog:
             paths = []
         if not paths:
             return (DND_REFUSE_ACTION,)
+        self._internal_drag_paths = {os.path.normcase(os.path.abspath(path)) for path in paths}
         return (DND_COPY_ACTION, DND_FILES_TYPE, tuple(paths))
+
+    def _on_file_drag_end(self, event=None):
+        self._internal_drag_paths = set()
+        return None
 
     def _select_files(self):
         if self.is_working:
@@ -2904,7 +2930,9 @@ class QuanLog:
                     self.video_has_started = False
                     self.video_resume_event.set()
             return None
-        self._start_audio_extraction(file_path)
+        # Audio extraction reads and decodes the whole video, so start it only
+        # when the user actually plays the video, not when it is first clicked.
+        return None
 
     def _toggle_video_playback(self, event=None):
         try:
@@ -2917,6 +2945,7 @@ class QuanLog:
                     self.video_resume_event.clear()
                 else:
                     self.video_resume_event.set()
+                playing_path = self.current_playing_video
                 filename = os.path.basename(self.current_playing_video)
                 started_before = self.video_has_started
                 if not paused:
@@ -2926,13 +2955,31 @@ class QuanLog:
                 self._audio_pause()
                 self.log_queue.put(f"Paused: {filename}")
             else:
+                with self.audio_lock:
+                    audio_ready = self.audio_ready
+                    extraction_requested = self._audio_requested_generation == self.audio_generation
+                if not audio_ready and not extraction_requested:
+                    self._start_audio_extraction(playing_path)
                 self._audio_play_from_position(position_ms)
                 self.log_queue.put(f"Resumed: {filename}" if started_before else f"Playing: {filename}")
         except Exception:
             self.logger.exception('toggle video playback failed')
         return None
 
-    def _mci_command(self, command):
+    def _audio_command_worker(self):
+        while True:
+            item = self._audio_command_queue.get()
+            if item is None:
+                return None
+            command, done, result = item
+            try:
+                result['value'] = self._mci_command_direct(command)
+            except Exception as exc:
+                result['error'] = exc
+            finally:
+                done.set()
+
+    def _mci_command_direct(self, command):
         if sys.platform != 'win32':
             return None
         try:
@@ -2945,6 +2992,20 @@ class QuanLog:
         except Exception:
             self.logger.debug('audio command exception', exc_info=True)
             return None
+
+    def _mci_command(self, command):
+        if sys.platform != 'win32':
+            return None
+        worker = getattr(self, '_audio_command_thread', None)
+        if worker is None or not worker.is_alive() or threading.current_thread() is worker:
+            return self._mci_command_direct(command)
+        done = threading.Event()
+        result = {}
+        self._audio_command_queue.put((command, done, result))
+        done.wait()
+        if 'error' in result:
+            raise result['error']
+        return result.get('value')
 
     def _close_audio_locked(self):
         temp_path = self.audio_temp_path
@@ -2962,6 +3023,7 @@ class QuanLog:
     def _stop_audio(self):
         with self.audio_lock:
             self.audio_generation += 1
+            self._audio_requested_generation = None
             self._close_audio_locked()
         return None
 
@@ -2971,6 +3033,7 @@ class QuanLog:
         with self.audio_lock:
             self.audio_generation += 1
             generation = self.audio_generation
+            self._audio_requested_generation = generation
             self._close_audio_locked()
         try:
             threading.Thread(target=self._extract_video_audio, args=(file_path, generation), daemon=True).start()
@@ -3091,7 +3154,10 @@ class QuanLog:
                 if generation != self.audio_generation:
                     return None
             try:
-                self.root.after(0, self._on_audio_ready, temp_path, generation)
+                # Opening and starting the audio through MCI can take tens of
+                # milliseconds, so keep it off the Tk main thread. MCI commands
+                # run on one dedicated thread that owns the audio device.
+                self._on_audio_ready(temp_path, generation)
                 temp_path = None
             except Exception:
                 pass
@@ -3125,7 +3191,7 @@ class QuanLog:
                 self.audio_started = False
                 self.audio_playing = False
             with self.state_lock:
-                playing = bool(self.current_playing_video) and self.is_playing_video and not self.video_paused
+                playing = bool(self.current_playing_video) and not self.video_paused
                 position_ms = self.video_position_ms
             if playing:
                 self._audio_play_from_position(position_ms)
@@ -3413,6 +3479,10 @@ class QuanLog:
                 pass
             self._stop_video()
             try:
+                self._audio_command_queue.put(None)
+            except Exception:
+                pass
+            try:
                 self.thread_pool.shutdown(wait=True)
             except Exception:
                 self.logger.exception('thread_pool shutdown exception')
@@ -3428,6 +3498,11 @@ class QuanLog:
             try:
                 if getattr(self, 'log_consumer_thread', None):
                     self.log_consumer_thread.join(timeout=2)
+            except Exception:
+                pass
+            try:
+                if getattr(self, '_audio_command_thread', None):
+                    self._audio_command_thread.join(timeout=2)
             except Exception:
                 pass
             return None
