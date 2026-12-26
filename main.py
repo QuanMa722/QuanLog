@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 # Decompiled with https://pyobfuscate.dev
-# pip install -i https://pypi.tuna.tsinghua.edu.cn/simple charset_normalizer ttkbootstrap opencv-python pillow pyinstaller tkinterdnd2 markdown-it-py
-# pyinstaller --onefile --windowed --noconsole --clean --noupx --name QuanLog main.py
+# Dependencies: pip install -r requirements.txt
+# Build:
+# pyinstaller --onefile --windowed --noconsole --clean --noupx \
+#     --name QuanLog --icon icon-483135.ico main.py
 
 import ctypes
 import logging
@@ -621,7 +623,7 @@ class QuanLog:
                 return tuple(int(float(part)) for part in text.split())
             if isinstance(value, (tuple, list)):
                 return tuple(int(float(part)) for part in value)
-            return (int(float(value)), )
+            return (int(float(value)),)
         except Exception:
             return ()
 
@@ -637,7 +639,7 @@ class QuanLog:
     @classmethod
     def _parse_scale_values(cls, value):
         values = cls._parse_int_values(value)
-        return values if values else (0, )
+        return values if values else (0,)
 
     @staticmethod
     def _scale_base_value(base_value, factor):
@@ -1350,7 +1352,7 @@ class QuanLog:
 
     def _on_file_drag_init(self, event):
         if not getattr(self, "dnd_enabled", False):
-            return (DND_REFUSE_ACTION, )
+            return (DND_REFUSE_ACTION,)
         self._internal_drag_paths = set()
         try:
             paths = self._get_drag_files(event)
@@ -1358,7 +1360,7 @@ class QuanLog:
             self.logger.exception("collect drag files failed")
             paths = []
         if not paths:
-            return (DND_REFUSE_ACTION, )
+            return (DND_REFUSE_ACTION,)
         self._internal_drag_paths = {
             os.path.normcase(os.path.abspath(path))
             for path in paths
@@ -1376,7 +1378,7 @@ class QuanLog:
         files = filedialog.askopenfilenames(
             title="Select Files",
             filetypes=[("All Files", "*.*"), ("Text Files", "*.txt"),
-                       ("Excel Files", "*.xlsx *.xls *.csv"), ],
+                       ("Excel Files", "*.xlsx *.xls *.csv"),],
         )
         if not files:
             return None
@@ -1674,7 +1676,7 @@ class QuanLog:
             self.date_tree_items = {}
             if message:
                 self.file_tree.insert(
-                    "", END, text=message, tags=("message", )
+                    "", END, text=message, tags=("message",)
                 )
                 return None
             filename_width = self._filename_available_width()
@@ -1685,7 +1687,7 @@ class QuanLog:
                 date_open = date_str not in self.collapsed_dates
                 date_node = self.file_tree.insert(
                     "", END, text=f"{DATE_PREFIX}{date_str}", open=date_open,
-                    tags=("date", ),
+                    tags=("date",),
                 )
                 self.date_tree_items[date_str] = date_node
                 for file_path in sorted(files):
@@ -1694,7 +1696,7 @@ class QuanLog:
                     )
                     self.file_tree.insert(
                         date_node, END, text=name, values=[file_path],
-                        tags=("file", ),
+                        tags=("file",),
                     )
             return None
         except Exception:
@@ -1959,7 +1961,7 @@ class QuanLog:
 
             class DROPFILES(ctypes.Structure):
                 _fields_ = [("pFiles", wintypes.DWORD), ("pt", wintypes.POINT),
-                            ("fNC", wintypes.BOOL), ("fWide", wintypes.BOOL), ]
+                            ("fNC", wintypes.BOOL), ("fWide", wintypes.BOOL),]
 
             dropfiles = DROPFILES()
             dropfiles.pFiles = ctypes.sizeof(DROPFILES)
@@ -2445,9 +2447,9 @@ class QuanLog:
                         def to_index(offset):
                             line_index = bisect_right(line_starts, offset) - 1
                             column = (
-                                base_col +
-                                offset if line_index == 0 else offset -
-                                line_starts[line_index]
+                                base_col + offset
+                                if line_index == 0
+                                else offset - line_starts[line_index]
                             )
                             return f"{base_line + line_index}.{column}"
 
@@ -2577,8 +2579,9 @@ class QuanLog:
             entries = []
             for index, match in enumerate(matches):
                 end = (
-                    matches[index + 1].start() if index +
-                    1 < len(matches) else len(content)
+                    matches[index + 1].start()
+                    if index + 1 < len(matches)
+                    else len(content)
                 )
                 entries.append(content[match.start():end])
             prefix = content[:matches[0].start()]
@@ -2944,7 +2947,7 @@ class QuanLog:
         except Exception:
             start_column = 0
         text = self._wrap_preview_text_lines(text, start_column=start_column)
-        self.preview_text.insert("end-1c", text, (font_tag, ))
+        self.preview_text.insert("end-1c", text, (font_tag,))
         end = self.preview_text.index("end-1c")
         for tag in links or ():
             if tag:
@@ -3060,7 +3063,7 @@ class QuanLog:
                     self._md_insert_with_tags(
                         token.content,
                         self._md_font_tag(self._md_code_size, code=True),
-                        links, strike > 0, (self._md_inline_code_tag, ),
+                        links, strike > 0, (self._md_inline_code_tag,),
                     )
                     try:
                         self.preview_text.tag_raise(self._md_inline_code_tag)
@@ -3098,9 +3101,11 @@ class QuanLog:
                         or force_bold, True, links, strike > 0,
                     )
                 elif token_type == "html_inline":
-                    if (token.content or
-                        "").strip().lower() in ("<br>", "<br/>", "<br />",
-                                                ):
+                    if (token.content or "").strip().lower() in (
+                        "<br>",
+                        "<br/>",
+                        "<br />",
+                    ):
                         self.preview_text.insert("end-1c", "\n")
                 elif getattr(token, "children", None):
                     self._md_insert_inline(
@@ -3285,7 +3290,7 @@ class QuanLog:
                     )
                     self.preview_text.insert(
                         "end-1c", code,
-                        (self._md_font_tag(self._md_code_size, code=True), ),
+                        (self._md_font_tag(self._md_code_size, code=True),),
                     )
                 self._md_end_block(start, block_tag)
                 i += 1
@@ -3364,7 +3369,7 @@ class QuanLog:
             if not content:
                 self.preview_text.insert(
                     "1.0", "Empty file",
-                    (self._md_font_tag(self._md_body_size), ),
+                    (self._md_font_tag(self._md_body_size),),
                 )
             else:
                 try:
@@ -3375,7 +3380,7 @@ class QuanLog:
                     self.preview_text.delete("1.0", "end")
                     self.preview_text.insert(
                         "1.0", self._wrap_preview_text_lines(content),
-                        (self._md_font_tag(self._md_body_size), ),
+                        (self._md_font_tag(self._md_body_size),),
                     )
             self.preview_text.see("1.0")
             return None
@@ -3819,7 +3824,7 @@ class QuanLog:
                 cv2.CAP_PROP_AUDIO_DATA_DEPTH, cv2.CV_16S,
             ])
             apis = ((cv2.CAP_MSMF, cv2.CAP_ANY) if sys.platform == "win32" else
-                    (cv2.CAP_ANY, ))
+                    (cv2.CAP_ANY,))
             opened = False
             for api in apis:
                 cap = cv2.VideoCapture()
