@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 # Decompiled with https://pyobfuscate.dev
 # Dependencies: pip install -r requirements.txt
+# Icon: https://icon-icons.com/pack/akar-icons/9318
 # Build:
 # pyinstaller --onefile --windowed --noconsole --clean --noupx \
-#     --name QuanLog --icon icon-483135.ico main.py
+#     --name QuanLog main.py
 
 import ctypes
 import logging

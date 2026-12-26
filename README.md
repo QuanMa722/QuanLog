@@ -1,7 +1,9 @@
 # QuanLog
 
 <p align="center">
-  <img src="icon-483135.png" alt="QuanLog logo" width="120">
+  <a href="https://icon-icons.com/pack/akar-icons/9318">
+    <img src="https://raw.githubusercontent.com/QuanMa722/QuanLog/bf350e566606a30cf0eed4fb3ee8e6d75663a165/icon-483135.png" alt="QuanLog logo" width="120">
+  </a>
 </p>
 
 <p align="center">
@@ -14,7 +16,7 @@ QuanLog is a Windows desktop file manager organized by date. There is no project
 
 ## Logo credits
 
-Logo: [Akar Icons](https://github.com/artcoholic/akar-icons) by Artcoholic (Arturo Wibawa), MIT License.
+Logo: [Akar Icons](https://icon-icons.com/pack/akar-icons/9318) by Artcoholic (Arturo Wibawa), MIT License.
 
 <details>
 <summary>MIT License</summary>
